@@ -45,6 +45,7 @@ void *codegen_mem_store_quad;
 void *codegen_mem_store_single;
 void *codegen_mem_store_double;
 
+void *codegen_de_rout;
 void *codegen_gpf_rout;
 void *codegen_exit_rout;
 void *codegen_event_stub;
@@ -477,6 +478,22 @@ codegen_backend_init(void)
     build_loadstore_routines(&codeblock[block_current]);
 
     codegen_alloc_bytes(block, 512);
+    int cycles_disp = (int) offsetof(cpu_state_t, _cycles) - 128;
+    codegen_de_rout = &block_write_data[block_pos];
+    host_x86_MOV32_BASE_OFFSET_REG(block, REG_RBP, cycles_disp, REG_R14);
+#    if _WIN64
+    host_x86_XOR32_REG_REG(block, REG_ECX, REG_ECX);
+    host_x86_XOR32_REG_REG(block, REG_EDX, REG_EDX);
+#    else
+    host_x86_XOR32_REG_REG(block, REG_EDI, REG_EDI);
+    host_x86_XOR32_REG_REG(block, REG_ESI, REG_ESI);
+#    endif
+    host_x86_CALL(block, (void *) x86de);
+    host_x86_MOV32_REG_BASE_OFFSET(block, REG_R14, REG_RBP, cycles_disp);
+
+    uint8_t *de_to_exit = &block_write_data[block_pos];
+    host_x86_JMP_long(block);
+
     codegen_gpf_rout = &block_write_data[block_pos];
 #    if _WIN64
     host_x86_XOR32_REG_REG(block, REG_ECX, REG_ECX);
@@ -487,7 +504,7 @@ codegen_backend_init(void)
 #    endif
     host_x86_CALL(block, (void *) x86gpf);
     codegen_exit_rout = &block_write_data[block_pos];
-    int cycles_disp = (int) offsetof(cpu_state_t, _cycles) - 128;
+    patch_disp32((uint32_t *) (de_to_exit + 1), codegen_exit_rout);
     host_x86_MOV32_BASE_OFFSET_REG(block, REG_RBP, cycles_disp, REG_R14);
 #ifdef _WIN64
     /* XMM6-XMM15 hold guest FPU/MMX values in blocks, and the Windows
@@ -768,6 +785,7 @@ codegen_backend_init(void)
     build_rebuild_c_routine(block);
 
     if (codegen_dump_perf_map_active()) {
+        codegen_dump_perf_map_symbol((uintptr_t) codegen_de_rout, (uintptr_t) codegen_gpf_rout - (uintptr_t) codegen_de_rout, "jit_de_rout");
         codegen_dump_perf_map_symbol((uintptr_t) codegen_gpf_rout, (uintptr_t) codegen_exit_rout - (uintptr_t) codegen_gpf_rout, "jit_gpf_rout");
         codegen_dump_perf_map_symbol((uintptr_t) codegen_exit_rout, (uintptr_t) codegen_event_stub - (uintptr_t) codegen_exit_rout, "jit_exit_rout");
         codegen_dump_perf_map_symbol((uintptr_t) codegen_event_stub, (uintptr_t) codegen_dispatch_stub - (uintptr_t) codegen_event_stub, "jit_event_stub");

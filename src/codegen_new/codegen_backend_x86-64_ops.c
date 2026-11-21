@@ -393,6 +393,13 @@ host_x86_CMP32_REG_REG(codeblock_t *block, int src_reg_a, int src_reg_b)
         codegen_addbyte(block, rex_byte(0, src_reg_b, 0, src_reg_a));
     codegen_addbyte2(block, 0x39, 0xc0 | (src_reg_a & 7) | ((src_reg_b & 7) << 3)); /*CMP src_reg_a, src_reg_b*/
 }
+void
+host_x86_CMP64_REG_REG(codeblock_t *block, int src_reg_a, int src_reg_b)
+{
+    codegen_alloc_bytes(block, 3);
+    codegen_addbyte(block, rex_byte(1, src_reg_b, 0, src_reg_a));
+    codegen_addbyte2(block, 0x39, 0xc0 | (src_reg_a & 7) | ((src_reg_b & 7) << 3)); /*CMP src_reg_a, src_reg_b*/
+}
 
 void
 host_x86_JMP(codeblock_t *block, void *p)
@@ -1266,6 +1273,13 @@ host_x86_MOVSX_REG_32_16(codeblock_t *block, int dst_reg, int src_reg)
     codegen_addbyte3(block, 0x0f, 0xbf, 0xc0 | ((dst_reg & 7) << 3) | (src_reg & 7)); /*MOVSX dst_reg, src_reg*/
 }
 void
+host_x86_MOVSX_REG_64_16(codeblock_t *block, int dst_reg, int src_reg)
+{
+    codegen_alloc_bytes(block, 4);
+    codegen_addbyte(block, rex_byte(1, dst_reg, 0, src_reg));
+    codegen_addbyte3(block, 0x0f, 0xbf, 0xc0 | ((dst_reg & 7) << 3) | (src_reg & 7)); /*MOVSX r64, r16*/
+}
+void
 host_x86_MOVSXD_REG64_REG32(codeblock_t *block, int dst_reg, int src_reg)
 {
     codegen_alloc_bytes(block, 3);
@@ -1469,6 +1483,13 @@ host_x86_OR32_REG_REG(codeblock_t *block, int dst_reg, int src_reg)
     codegen_alloc_bytes(block, 3);
     if ((dst_reg & 8) || (src_reg & 8))
         codegen_addbyte(block, rex_byte(0, src_reg, 0, dst_reg));
+    codegen_addbyte2(block, 0x09, 0xc0 | (dst_reg & 7) | ((src_reg & 7) << 3)); /*OR dst_reg, src_reg*/
+}
+void
+host_x86_OR64_REG_REG(codeblock_t *block, int dst_reg, int src_reg)
+{
+    codegen_alloc_bytes(block, 3);
+    codegen_addbyte(block, rex_byte(1, src_reg, 0, dst_reg));
     codegen_addbyte2(block, 0x09, 0xc0 | (dst_reg & 7) | ((src_reg & 7) << 3)); /*OR dst_reg, src_reg*/
 }
 
@@ -1709,6 +1730,13 @@ host_x86_SHL32_IMM(codeblock_t *block, int dst_reg, int shift)
     if (dst_reg & 8)
         codegen_addbyte(block, rex_byte(0, 0, 0, dst_reg));
     codegen_addbyte3(block, 0xc1, 0xc0 | RM_OP_SHL | (dst_reg & 7), shift); /*SHL dst_reg, shift*/
+}
+void
+host_x86_SHL64_IMM(codeblock_t *block, int dst_reg, int shift)
+{
+    codegen_alloc_bytes(block, 4);
+    codegen_addbyte(block, rex_byte(1, 0, 0, dst_reg));
+    codegen_addbyte3(block, 0xc1, 0xc0 | RM_OP_SHL | (dst_reg & 7), shift); /*SHL r64, shift*/
 }
 
 void
@@ -2089,6 +2117,37 @@ host_x86_IMUL32_REG_REG_IMM(codeblock_t *block, int dst_reg, int src_reg, int32_
         codegen_addbyte2(block, 0x69, 0xc0 | ((dst_reg & 7) << 3) | (src_reg & 7));
         codegen_addlong(block, imm);
     }
+}
+
+void
+host_x86_CDQ(codeblock_t *block)
+{
+    codegen_alloc_bytes(block, 1);
+    codegen_addbyte(block, 0x99);
+}
+
+void
+host_x86_CQO(codeblock_t *block)
+{
+    codegen_alloc_bytes(block, 2);
+    codegen_addbyte2(block, 0x48, 0x99);
+}
+
+void
+host_x86_IDIV32_REG(codeblock_t *block, int reg)
+{
+    codegen_alloc_bytes(block, 3);
+    if (reg & 8)
+        codegen_addbyte(block, rex_byte(0, 0, 0, reg));
+    codegen_addbyte2(block, 0xf7, 0xf8 | (reg & 7));
+}
+
+void
+host_x86_IDIV64_REG(codeblock_t *block, int reg)
+{
+    codegen_alloc_bytes(block, 3);
+    codegen_addbyte(block, rex_byte(1, 0, 0, reg));
+    codegen_addbyte2(block, 0xf7, 0xf8 | (reg & 7));
 }
 
 #endif

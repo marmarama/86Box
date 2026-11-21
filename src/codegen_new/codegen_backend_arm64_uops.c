@@ -179,6 +179,26 @@ codegen_MULSH(codeblock_t *block, uop_t *uop)
 }
 
 static int
+codegen_IDIV(codeblock_t *block, uop_t *uop)
+{
+    int dest_reg  = HOST_REG_GET(uop->dest_reg_a_real);
+    int src_reg_a = HOST_REG_GET(uop->src_reg_a_real);
+    int src_reg_b = HOST_REG_GET(uop->src_reg_b_real);
+    int src_reg_c = HOST_REG_GET(uop->src_reg_c_real);
+
+    host_arm64_MOV_REG(block, REG_W0, src_reg_a, 0);
+    host_arm64_MOV_REG(block, REG_W1, src_reg_b, 0);
+    host_arm64_MOV_REG(block, REG_W2, src_reg_c, 0);
+    host_arm64_mov_imm(block, REG_W3, (uint32_t) uop->imm_data);
+    host_arm64_call(block, (void *) codegen_idiv_op);
+    host_arm64_LSRX_IMM(block, REG_X1, REG_X0, 32);
+    host_arm64_CBNZ(block, REG_X1, (uintptr_t) codegen_exit_rout);
+    host_arm64_MOV_REG(block, dest_reg, REG_W0, 0);
+
+    return 0;
+}
+
+static int
 codegen_CALL_FUNC(codeblock_t *block, uop_t *uop)
 {
     host_arm64_call(block, uop->p);
@@ -3506,8 +3526,9 @@ const uOpFn uop_handlers[UOP_MAX] = {
     [UOP_PSLLQ &
         UOP_MASK]
     = codegen_PSLLQ,
-    [UOP_BFX & UOP_MASK] = codegen_BFX,
-    [UOP_BFI & UOP_MASK] = codegen_BFI
+    [UOP_BFX & UOP_MASK]  = codegen_BFX,
+    [UOP_BFI & UOP_MASK]  = codegen_BFI,
+    [UOP_IDIV & UOP_MASK] = codegen_IDIV
 };
 
 void

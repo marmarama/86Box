@@ -194,6 +194,119 @@ codegen_MULSH(codeblock_t *block, uop_t *uop)
 }
 
 static int
+codegen_IDIV(codeblock_t *block, uop_t *uop)
+{
+    int dest_reg  = HOST_REG_GET(uop->dest_reg_a_real);
+    int src_reg_a = HOST_REG_GET(uop->src_reg_a_real);
+    int src_reg_b = HOST_REG_GET(uop->src_reg_b_real);
+    int src_reg_c = HOST_REG_GET(uop->src_reg_c_real);
+    int width     = (int) uop->imm_data;
+#    ifdef RECOMPILER_DEBUG
+    int dest_size  = IREG_GET_SIZE(uop->dest_reg_a_real);
+    int src_size_a = IREG_GET_SIZE(uop->src_reg_a_real);
+    int src_size_b = IREG_GET_SIZE(uop->src_reg_b_real);
+    int src_size_c = IREG_GET_SIZE(uop->src_reg_c_real);
+
+    if (!REG_IS_L(dest_size) || !REG_IS_L(src_size_a) || !REG_IS_L(src_size_b) || !REG_IS_L(src_size_c))
+        fatal("IDIV %02x %02x %02x %02x\n", uop->dest_reg_a_real, uop->src_reg_a_real, uop->src_reg_b_real, uop->src_reg_c_real);
+#    endif
+
+    if (width == 8) {
+        host_x86_MOV32_REG_REG(block, REG_ECX, src_reg_c);
+        host_x86_TEST32_REG(block, REG_ECX, REG_ECX);
+        host_x86_JZ(block, codegen_de_rout);
+
+        host_x86_MOV32_REG_REG(block, REG_R8, src_reg_a);
+        host_x86_PUSH(block, REG_RAX);
+        host_x86_PUSH(block, REG_RDX);
+        host_x86_MOV32_REG_REG(block, REG_EAX, REG_R8);
+        host_x86_CDQ(block);
+        host_x86_IDIV32_REG(block, REG_ECX);
+        host_x86_MOV32_REG_REG(block, REG_R8, REG_EAX);
+        host_x86_MOV32_REG_REG(block, REG_R9, REG_EDX);
+        host_x86_POP(block, REG_RDX);
+        host_x86_POP(block, REG_RAX);
+
+        host_x86_MOV32_REG_REG(block, REG_ECX, REG_R8);
+        host_x86_SHL32_IMM(block, REG_ECX, 24);
+        host_x86_SAR32_IMM(block, REG_ECX, 24);
+        host_x86_CMP32_REG_REG(block, REG_R8, REG_ECX);
+        host_x86_JNZ(block, codegen_de_rout);
+
+        host_x86_AND32_REG_IMM(block, REG_R8, 0xff);
+        host_x86_AND32_REG_IMM(block, REG_R9, 0xff);
+        host_x86_SHL32_IMM(block, REG_R9, 8);
+        host_x86_OR32_REG_REG(block, REG_R8, REG_R9);
+        host_x86_MOV32_REG_REG(block, dest_reg, REG_R8);
+        return 0;
+    }
+
+    if (width == 16) {
+        host_x86_MOVSXD_REG64_REG32(block, REG_RCX, src_reg_c);
+        host_x86_TEST64_REG(block, REG_RCX, REG_RCX);
+        host_x86_JZ(block, codegen_de_rout);
+
+        host_x86_MOV32_REG_REG(block, REG_R8, src_reg_b);
+        host_x86_SHL32_IMM(block, REG_R8, 16);
+        host_x86_MOVZX_REG_32_16(block, REG_ESI, src_reg_a);
+        host_x86_OR32_REG_REG(block, REG_R8, REG_ESI);
+        host_x86_MOVSXD_REG64_REG32(block, REG_R8, REG_R8);
+
+        host_x86_PUSH(block, REG_RAX);
+        host_x86_PUSH(block, REG_RDX);
+        host_x86_MOV64_REG_REG(block, REG_RAX, REG_R8);
+        host_x86_CQO(block);
+        host_x86_IDIV64_REG(block, REG_RCX);
+        host_x86_MOV64_REG_REG(block, REG_R8, REG_RAX);
+        host_x86_POP(block, REG_RDX);
+        host_x86_POP(block, REG_RAX);
+
+        host_x86_MOVSX_REG_64_16(block, REG_RCX, REG_R8);
+        host_x86_CMP64_REG_REG(block, REG_R8, REG_RCX);
+        host_x86_JNZ(block, codegen_de_rout);
+
+        host_x86_MOVZX_REG_32_16(block, dest_reg, REG_R8);
+        return 0;
+    }
+
+    if (width == 32) {
+        host_x86_MOVSXD_REG64_REG32(block, REG_RCX, src_reg_c);
+        host_x86_TEST64_REG(block, REG_RCX, REG_RCX);
+        host_x86_JZ(block, codegen_de_rout);
+
+        host_x86_MOV32_REG_REG(block, REG_R8, src_reg_b);
+        host_x86_SHL64_IMM(block, REG_R8, 32);
+        host_x86_MOV32_REG_REG(block, REG_ESI, src_reg_a);
+        host_x86_OR64_REG_REG(block, REG_R8, REG_ESI);
+
+        host_x86_MOV64_REG_IMM(block, REG_R9, 0x8000000000000000ULL);
+        host_x86_CMP64_REG_REG(block, REG_R8, REG_R9);
+        host_x86_JZ(block, codegen_de_rout);
+
+        host_x86_PUSH(block, REG_RAX);
+        host_x86_PUSH(block, REG_RDX);
+        host_x86_MOV64_REG_REG(block, REG_RAX, REG_R8);
+        host_x86_CQO(block);
+        host_x86_IDIV64_REG(block, REG_RCX);
+        host_x86_MOV64_REG_REG(block, REG_R8, REG_RAX);
+        host_x86_POP(block, REG_RDX);
+        host_x86_POP(block, REG_RAX);
+
+        host_x86_MOVSXD_REG64_REG32(block, REG_RCX, REG_R8);
+        host_x86_CMP64_REG_REG(block, REG_R8, REG_RCX);
+        host_x86_JNZ(block, codegen_de_rout);
+
+        host_x86_MOV32_REG_REG(block, dest_reg, REG_R8);
+        return 0;
+    }
+
+#    ifdef RECOMPILER_DEBUG
+    fatal("IDIV invalid width %d\n", width);
+#    endif
+    return 0;
+}
+
+static int
 codegen_AND(codeblock_t *block, uop_t *uop)
 {
     int dest_reg   = HOST_REG_GET(uop->dest_reg_a_real);
@@ -3978,8 +4091,9 @@ const uOpFn uop_handlers[UOP_MAX] = {
     [UOP_PSLLQ &
         UOP_MASK]
     = codegen_PSLLQ,
-    [UOP_BFX & UOP_MASK] = codegen_BFX,
-    [UOP_BFI & UOP_MASK] = codegen_BFI
+    [UOP_BFX & UOP_MASK]  = codegen_BFX,
+    [UOP_BFI & UOP_MASK]  = codegen_BFI,
+    [UOP_IDIV & UOP_MASK] = codegen_IDIV
 };
 
 void

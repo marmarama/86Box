@@ -17,6 +17,7 @@ void codegen_backend_epilogue(codeblock_t *block);
 extern void (*codegen_enter_jit)(void *entry_ptr);
 extern void *codegen_dispatch_stub;
 void *codegen_handle_dispatch(void);
+uint64_t codegen_idiv_op(uint32_t lo, uint32_t hi, uint32_t div, uint32_t width);
 
 struct ir_data_t;
 struct uop_t;

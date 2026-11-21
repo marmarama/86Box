@@ -2061,7 +2061,13 @@ idivl(int32_t val)
         return 1;
     }
 
-    num   = (((uint64_t) EDX) << 32) | EAX;
+    num = (int64_t) ((((uint64_t) EDX) << 32) | EAX);
+    /* INT64_MIN / ANY nonzero 32-bit divisor overflows int32_t and would trap
+       host IDIV on INT64_MIN / -1. */
+    if (num == INT64_MIN) {
+        divexcp();
+        return 1;
+    }
     quo   = num / val;
     rem   = num % val;
     quo32 = (int32_t) (quo & 0xFFFFFFFF);

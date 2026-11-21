@@ -139,6 +139,26 @@ codegen_MULSH(codeblock_t *block, uop_t *uop)
 }
 
 static int
+codegen_IDIV(codeblock_t *block, uop_t *uop)
+{
+    int dest_reg  = HOST_REG_GET(uop->dest_reg_a_real);
+    int src_reg_a = HOST_REG_GET(uop->src_reg_a_real);
+    int src_reg_b = HOST_REG_GET(uop->src_reg_b_real);
+    int src_reg_c = HOST_REG_GET(uop->src_reg_c_real);
+
+    host_loong64_MOV_W(block, REG_A0, src_reg_a);
+    host_loong64_MOV_W(block, REG_A1, src_reg_b);
+    host_loong64_MOV_W(block, REG_A2, src_reg_c);
+    host_loong64_mov_imm_w(block, REG_A3, (uint32_t) uop->imm_data);
+    host_loong64_call(block, (void *) codegen_idiv_op);
+    host_loong64_SHR_D_IMM(block, REG_TEMP, REG_A0, 32);
+    host_loong64_branch_reg_ne(block, REG_TEMP, REG_ZERO, codegen_exit_rout);
+    host_loong64_MOV_W(block, dest_reg, REG_A0);
+
+    return 0;
+}
+
+static int
 codegen_ADD_IMM(codeblock_t *block, uop_t *uop)
 {
     int dest_reg  = HOST_REG_GET(uop->dest_reg_a_real);
@@ -2273,6 +2293,7 @@ const uOpFn uop_handlers[UOP_MAX] = {
 
     [UOP_BFX & UOP_MASK]         = codegen_BFX,
     [UOP_BFI & UOP_MASK]         = codegen_BFI,
+    [UOP_IDIV & UOP_MASK]        = codegen_IDIV,
 
 #ifdef DEBUG_EXTRA
     [UOP_LOG_INSTR & UOP_MASK] = codegen_LOG_INSTR,

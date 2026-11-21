@@ -62,6 +62,29 @@ emit_mul_cf_vf_from_nonzero(ir_data_t *ir, int nonzero_reg)
     codegen_last_flags_op = FLAGS_UNKNOWN;
 }
 
+static void
+emit_idiv_flags(ir_data_t *ir, int width)
+{
+    if (cpu_iscyrix || is6117)
+        return;
+
+    if (width == 8) {
+        uop_OR_IMM(ir, IREG_flags, IREG_flags, 0x8d4);
+        uop_AND_IMM(ir, IREG_flags, IREG_flags, ~1);
+        uop_MOV_IMM(ir, IREG_flags_op, FLAGS_UNKNOWN);
+        codegen_last_flags_op = FLAGS_UNKNOWN;
+    } else if (width == 16) {
+        uop_MOVZX(ir, IREG_flags_res, IREG_AX);
+        uop_MOV_IMM(ir, IREG_flags_op, FLAGS_ZN16);
+        codegen_last_flags_op = FLAGS_ZN16;
+    } else {
+        uop_MOV(ir, IREG_flags_res, IREG_EAX);
+        uop_MOV_IMM(ir, IREG_flags_op, FLAGS_ZN32);
+        codegen_last_flags_op = FLAGS_ZN32;
+    }
+    codegen_flags_changed = 1;
+}
+
 uint32_t
 ropF6(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), uint32_t fetchdat, uint32_t op_32, uint32_t op_pc)
 {
@@ -69,7 +92,7 @@ ropF6(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), uint32_t fetchd
     uint8_t imm_data;
     int     reg;
 
-    if ((fetchdat & 0x38) > 0x30)
+    if ((fetchdat & 0x38) > 0x38)
         return 0;
 
     codegen_mark_code_present(block, cs + op_pc, 1);
@@ -160,6 +183,15 @@ ropF6(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), uint32_t fetchd
             codegen_flags_changed = 0;
             return op_pc + 1;
 
+        case 0x38: /*IDIV AL, rm8*/
+            if ((fetchdat & 0xc0) == 0xc0)
+                uop_MOV_IMM(ir, IREG_oldpc, cpu_state.oldpc);
+            uop_MOVSX(ir, IREG_temp1, reg);
+            uop_MOVSX(ir, IREG_temp0, IREG_AX);
+            uop_IDIV(ir, IREG_AX, IREG_temp0, IREG_temp0, IREG_temp1, 8);
+            emit_idiv_flags(ir, 8);
+            return op_pc + 1;
+
         default:
             break;
     }
@@ -172,7 +204,7 @@ ropF7_16(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), uint32_t fet
     uint16_t imm_data;
     int      reg;
 
-    if ((fetchdat & 0x38) > 0x30)
+    if ((fetchdat & 0x38) > 0x38)
         return 0;
 
     codegen_mark_code_present(block, cs + op_pc, 1);
@@ -269,6 +301,18 @@ ropF7_16(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), uint32_t fet
             codegen_flags_changed = 0;
             return op_pc + 1;
 
+        case 0x38: /*IDIV AX, rm16*/
+            if ((fetchdat & 0xc0) == 0xc0)
+                uop_MOV_IMM(ir, IREG_oldpc, cpu_state.oldpc);
+            uop_MOVZX(ir, IREG_temp2, IREG_AX);
+            uop_MOVSX(ir, IREG_temp1, reg);
+            uop_IDIV(ir, IREG_AX, IREG_temp2, IREG_EDX, IREG_temp1, 16);
+            uop_IMUL(ir, IREG_temp3, IREG_EAX, IREG_temp1);
+            uop_SUB(ir, IREG_temp3, IREG_temp2, IREG_temp3);
+            uop_MOV(ir, IREG_DX, IREG_temp3_W);
+            emit_idiv_flags(ir, 16);
+            return op_pc + 1;
+
         default:
             break;
     }
@@ -281,7 +325,7 @@ ropF7_32(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), uint32_t fet
     uint32_t imm_data;
     int      reg;
 
-    if ((fetchdat & 0x38) > 0x30)
+    if ((fetchdat & 0x38) > 0x38)
         return 0;
 
     codegen_mark_code_present(block, cs + op_pc, 1);
@@ -369,6 +413,17 @@ ropF7_32(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), uint32_t fet
             uop_CMP_IMM_JZ(ir, IREG_temp1, 1, codegen_exit_rout);
 
             codegen_flags_changed = 0;
+            return op_pc + 1;
+
+        case 0x38: /*IDIV EAX, rm32*/
+            if ((fetchdat & 0xc0) == 0xc0)
+                uop_MOV_IMM(ir, IREG_oldpc, cpu_state.oldpc);
+            uop_MOV(ir, IREG_temp2, IREG_EAX);
+            uop_MOV(ir, IREG_temp1, reg);
+            uop_IDIV(ir, IREG_EAX, IREG_temp2, IREG_EDX, IREG_temp1, 32);
+            uop_IMUL(ir, IREG_temp3, IREG_EAX, IREG_temp1);
+            uop_SUB(ir, IREG_EDX, IREG_temp2, IREG_temp3);
+            emit_idiv_flags(ir, 32);
             return op_pc + 1;
 
         default:

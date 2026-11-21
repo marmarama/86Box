@@ -80,3 +80,57 @@ codegen_can_unroll_full(codeblock_t *block, ir_data_t *ir, UNUSED(uint32_t next_
 
     return 1;
 }
+
+uint64_t
+codegen_idiv_op(uint32_t lo, uint32_t hi, uint32_t div, uint32_t width)
+{
+    if (width == 8) {
+        int32_t num = (int16_t) lo;
+        int32_t d   = (int8_t) div;
+        int32_t quo;
+        int32_t rem;
+
+        if (d == 0) {
+            x86de(NULL, 0);
+            return 1ULL << 32;
+        }
+        quo = num / d;
+        if (quo < -128 || quo > 127) {
+            x86de(NULL, 0);
+            return 1ULL << 32;
+        }
+        rem = num % d;
+        return (uint64_t) (uint32_t) (((uint8_t) quo) | (((uint8_t) rem) << 8));
+    }
+    if (width == 16) {
+        int64_t num = (int32_t) (((hi & 0xffffu) << 16) | (lo & 0xffffu));
+        int64_t d   = (int16_t) div;
+        int64_t quo;
+
+        if (d == 0) {
+            x86de(NULL, 0);
+            return 1ULL << 32;
+        }
+        quo = num / d;
+        if (quo < -32768 || quo > 32767) {
+            x86de(NULL, 0);
+            return 1ULL << 32;
+        }
+        return (uint64_t) (uint32_t) (uint16_t) quo;
+    }
+
+    int64_t num = (int64_t) (((uint64_t) hi << 32) | lo);
+    int64_t d   = (int32_t) div;
+    int64_t quo;
+
+    if (d == 0 || num == INT64_MIN) {
+        x86de(NULL, 0);
+        return 1ULL << 32;
+    }
+    quo = num / d;
+    if (quo != (int64_t) (int32_t) quo) {
+        x86de(NULL, 0);
+        return 1ULL << 32;
+    }
+    return (uint64_t) (uint32_t) quo;
+}

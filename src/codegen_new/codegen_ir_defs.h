@@ -405,8 +405,12 @@ extern int codegen_last_flags_op;
 /* UOP_BFI - Bitfield insert: dest = (prev_dest & ~mask) | ((val & ((1 << width) - 1)) << lsb)
    imm_data: (lsb & 0xff) | ((width & 0xff) << 8) */
 #define UOP_BFI (UOP_TYPE_PARAMS_REGS | UOP_TYPE_PARAMS_IMM | 0xd8)
+/* UOP_IDIV - Signed integer divide with #DE trap check; imm_data = width (8, 16, or 32)
+   src_reg_a = low dividend, src_reg_b = high dividend, src_reg_c = signed divisor
+   width=8 writes ((rem & 0xff) << 8) | (quo & 0xff); width=16/32 write quotient */
+#define UOP_IDIV (UOP_TYPE_PARAMS_REGS | UOP_TYPE_PARAMS_IMM | UOP_TYPE_ORDER_BARRIER | 0xd9)
 
-#define UOP_MAX     0xd9
+#define UOP_MAX     0xda
 
 #define UOP_INVALID 0xff
 
@@ -905,6 +909,19 @@ extern int codegen_fp_enter(void);
 #define uop_IMUL_IMM(ir, dst_reg, src_reg, imm)                  uop_gen_reg_dst_src_imm(UOP_IMUL_IMM, ir, dst_reg, src_reg, imm)
 #define uop_MULUH(ir, dst_reg, src_reg_a, src_reg_b)             uop_gen_reg_dst_src2(UOP_MULUH, ir, dst_reg, src_reg_a, src_reg_b)
 #define uop_MULSH(ir, dst_reg, src_reg_a, src_reg_b)             uop_gen_reg_dst_src2(UOP_MULSH, ir, dst_reg, src_reg_a, src_reg_b)
+
+static inline void
+uop_IDIV(ir_data_t *ir, int dst_reg, int lo_reg, int hi_reg, int div_reg, uint32_t width)
+{
+    uop_t *uop = uop_alloc(ir, UOP_IDIV);
+
+    uop->type       = UOP_IDIV;
+    uop->src_reg_a  = codegen_reg_read(lo_reg);
+    uop->src_reg_b  = codegen_reg_read(hi_reg);
+    uop->src_reg_c  = codegen_reg_read(div_reg);
+    uop->dest_reg_a = codegen_reg_write(dst_reg, ir->wr_pos - 1);
+    uop->imm_data   = width;
+}
 
 #define uop_SAR(ir, dst_reg, src_reg, shift_reg)                 uop_gen_reg_dst_src2(UOP_SAR, ir, dst_reg, src_reg, shift_reg)
 #define uop_SAR_IMM(ir, dst_reg, src_reg, imm)                   uop_gen_reg_dst_src_imm(UOP_SAR_IMM, ir, dst_reg, src_reg, imm)
