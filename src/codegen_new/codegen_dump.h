@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include <stdio.h>
 #include <86box/plat_unused.h>
 #include "codegen.h"
 #include "codegen_backend.h"
@@ -212,9 +213,95 @@ static inline uint64_t host_rdtsc(void) {
 #endif
 
 extern bdump_host_profile_t codegen_host_profile;
-extern int codegen_profile_active;
-extern int codegen_hang_detect_active;
-extern codeblock_t *codegen_current_executing_block;
+extern int                  codegen_profile_active;
+extern int                  codegen_hang_detect_active;
+extern int                  codegen_stats_active;
+extern codeblock_t         *codegen_current_executing_block;
+
+#define CODEGEN_STATS_FALLBACK_SLOTS 64
+
+typedef struct codegen_fallback_entry_t {
+    uintptr_t fn_addr;
+    uint64_t  count;
+    uint32_t  sample_pc;
+    uint32_t  sample_fetchdat;
+} codegen_fallback_entry_t;
+
+typedef struct codegen_stats_t {
+    uint64_t start_ns;
+
+    /* Code cache lifecycle & SMC churn (Task #19) */
+    uint64_t compiles_total;
+    uint64_t compiles_fresh;
+    uint64_t compiles_smc_dirty;
+    uint64_t compiles_static_top_miss;
+    uint64_t compiles_aborted;
+    uint64_t evictions_random;
+    uint64_t evictions_overflow;
+    uint64_t deletes_smc;
+    uint64_t deletes_explicit;
+    uint64_t invalidates_smc_page;
+    uint64_t invalidates_smc_byte;
+    uint64_t byte_mask_promotions;
+    uint64_t no_imm_promotions;
+    uint64_t cache_resets;
+    uint64_t links_created;
+    uint64_t links_retargeted;
+    uint64_t unlinks;
+    uint64_t block_chunk_overflows;
+    uint64_t host_bytes_emitted;
+    uint64_t guest_bytes_compiled;
+    uint64_t guest_insns_compiled;
+    uint64_t unrolled_blocks;
+
+    /* IR & register allocation quality (Task #34) */
+    uint64_t uops_initial;
+    uint64_t uops_post_lower;
+    uint64_t uops_post_unroll;
+    uint64_t uops_post_peephole;
+    uint64_t uops_peephole_folded;
+    uint64_t uops_dse_killed;
+    uint64_t uops_reg_dead_killed;
+    uint64_t uops_active_final;
+    uint64_t uops_rebuild_c_elided;
+    uint64_t uops_rebuild_c_emitted;
+    uint64_t uops_mov_renamed;
+    uint64_t uops_mov_imm_direct;
+    uint64_t reg_reloads;
+    uint64_t reg_writebacks;
+    uint64_t reg_writebacks_skipped_dead;
+    uint64_t reg_victim_evicts;
+    uint64_t reg_victim_dirty_spills;
+    uint64_t reg_flushes;
+    uint64_t reg_flush_invalidates;
+    uint64_t mem_cold_deferred;
+    uint64_t mem_cold_eager;
+
+    /* Dispatcher & cold-path runtime telemetry */
+    uint64_t exec_dyn_calls;
+    uint64_t exec_dyn_hits;
+    uint64_t exec_dyn_dev_interp;
+    uint64_t c_dispatch_entries;
+    uint64_t c_dispatch_hits;
+    uint64_t c_dispatch_tree_hits;
+    uint64_t c_dispatch_misses;
+    uint64_t c_dispatch_miss_event;
+    uint64_t c_dispatch_miss_state;
+    uint64_t c_dispatch_miss_tlb;
+    uint64_t c_dispatch_miss_dev_mem;
+    uint64_t jit_event_entries;
+    uint64_t jit_event_replenished;
+    uint64_t jit_event_exited;
+    uint64_t interp_fallback_compiled;
+
+    /* Opt-in runtime cold counters enabled under BOX86_STATS=1 (zero rdtsc/prologue cost) */
+    uint64_t slow_mem_loads;
+    uint64_t slow_mem_stores;
+    uint64_t interp_fallback_calls;
+    codegen_fallback_entry_t fallbacks[CODEGEN_STATS_FALLBACK_SLOTS];
+} codegen_stats_t;
+
+extern codegen_stats_t codegen_stats;
 
 enum {
     TRIGGER_NONE = 0,
@@ -282,5 +369,21 @@ void     codegen_profile_writememll(uint32_t a, uint32_t v);
 void     codegen_profile_writememql(uint32_t a, uint64_t v);
 int      codegen_profile_call_instruction_func(uint32_t fetchdat, int (*fn)(uint32_t));
 void     codegen_profile_record_helper_tsc(uint64_t elapsed);
+
+void     codegen_stats_reset(void);
+void     codegen_stats_snapshot(uint64_t *valid_blocks_out, uint64_t *active_links_out,
+                                uint64_t *alloc_blocks_out, uint64_t *elapsed_ns_out);
+void     codegen_stats_dump_report(FILE *fp);
+int      codegen_stats_write_json(const char *path);
+
+uint8_t  codegen_stats_readmembl(uint32_t a);
+uint16_t codegen_stats_readmemwl(uint32_t a);
+uint32_t codegen_stats_readmemll(uint32_t a);
+uint64_t codegen_stats_readmemql(uint32_t a);
+void     codegen_stats_writemembl(uint32_t a, uint8_t v);
+void     codegen_stats_writememwl(uint32_t a, uint16_t v);
+void     codegen_stats_writememll(uint32_t a, uint32_t v);
+void     codegen_stats_writememql(uint32_t a, uint64_t v);
+int      codegen_stats_call_instruction_func(uint32_t fetchdat, int (*fn)(uint32_t));
 
 #endif /* CODEGEN_DUMP_H */

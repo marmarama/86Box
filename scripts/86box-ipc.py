@@ -208,6 +208,73 @@ def cmd_raw(client, args):
     print(json.dumps(res, indent=2))
 
 
+def cmd_dynarec_stats(client, args):
+    params = {"reset": True} if args.reset else {}
+    res = client.call("dynarec_get_stats", params)
+    if args.json:
+        print(json.dumps(res, indent=2))
+        return
+
+    s = res.get("stats", {})
+    comp = max(1, s.get("compiles_total", 0))
+    gins = s.get("guest_insns_compiled", 0)
+    hbytes = s.get("host_bytes_emitted", 0)
+    rb_elided = s.get("uops_rebuild_c_elided", 0)
+    rb_emitted = s.get("uops_rebuild_c_emitted", 0)
+    rb_tot = rb_elided + rb_emitted
+
+    print(
+        f"Dynarec Telemetry (elapsed={s.get('elapsed_s', 0.0):.3f}s, "
+        f"link_mask=0x{res.get('link_mask', 0):x}, dump={res.get('dump_active')}, "
+        f"profile={res.get('profile_active')}, stats_wrap={res.get('stats_active')})"
+    )
+    print(
+        f"  Cache/Churn : compiles={s.get('compiles_total', 0)} "
+        f"(fresh={s.get('compiles_fresh', 0)}, smc={s.get('compiles_smc_dirty', 0)}, "
+        f"static_top={s.get('compiles_static_top_miss', 0)}, abort={s.get('compiles_aborted', 0)}, "
+        f"unrolled={s.get('unrolled_blocks', 0)})"
+    )
+    print(
+        f"  SMC/Evict   : page_inv={s.get('invalidates_smc_page', 0)} "
+        f"byte_inv={s.get('invalidates_smc_byte', 0)} del_smc={s.get('deletes_smc', 0)} "
+        f"bm_promo={s.get('byte_mask_promotions', 0)} noimm_promo={s.get('no_imm_promotions', 0)} "
+        f"evict_rand={s.get('evictions_random', 0)} evict_ovf={s.get('evictions_overflow', 0)} "
+        f"chunk_ovf={s.get('block_chunk_overflows', 0)}"
+    )
+    print(
+        f"  Links/Alloc : created={s.get('links_created', 0)} retarget={s.get('links_retargeted', 0)} "
+        f"unlinks={s.get('unlinks', 0)} | live_blocks={s.get('live_blocks', 0)} "
+        f"live_links={s.get('live_links', 0)} alloc_blocks={s.get('allocator_blocks_used', 0)}"
+    )
+    print(
+        f"  Compiler IR : uops/blk init={s.get('uops_initial', 0)/comp:.1f} "
+        f"lower={s.get('uops_post_lower', 0)/comp:.1f} final={s.get('uops_active_final', 0)/comp:.1f} | "
+        f"peephole={s.get('uops_peephole_folded', 0)} dse={s.get('uops_dse_killed', 0)} "
+        f"reg_dead={s.get('uops_reg_dead_killed', 0)} host_B/insn={hbytes/max(1, gins):.2f}"
+    )
+    print(
+        f"  IR/RegAlloc : mov_rename={s.get('uops_mov_renamed', 0)} mov_imm={s.get('uops_mov_imm_direct', 0)} "
+        f"rebuild_c_elide={rb_elided}/{rb_tot} ({(100.0*rb_elided/rb_tot) if rb_tot else 0.0:.1f}%) | "
+        f"reloads={s.get('reg_reloads', 0)} wb={s.get('reg_writebacks', 0)} "
+        f"victim_spills={s.get('reg_victim_dirty_spills', 0)} cold_defer={s.get('mem_cold_deferred', 0)} "
+        f"cold_eager={s.get('mem_cold_eager', 0)}"
+    )
+    print(
+        f"  Dispatch    : exec_dyn={s.get('exec_dyn_calls', 0)} (hits={s.get('exec_dyn_hits', 0)}, dev={s.get('exec_dyn_dev_interp', 0)}) | "
+        f"stub_misses={s.get('c_dispatch_entries', 0)} (hits={s.get('c_dispatch_hits', 0)} tree={s.get('c_dispatch_tree_hits', 0)} "
+        f"misses={s.get('c_dispatch_misses', 0)} [ev={s.get('c_dispatch_miss_event', 0)} st={s.get('c_dispatch_miss_state', 0)} "
+        f"tlb={s.get('c_dispatch_miss_tlb', 0)} dev={s.get('c_dispatch_miss_dev_mem', 0)}])"
+    )
+    print(
+        f"  Events/Cold : jit_events={s.get('jit_event_entries', 0)} (repl={s.get('jit_event_replenished', 0)} "
+        f"exit={s.get('jit_event_exited', 0)}) | slow_loads={s.get('slow_mem_loads', 0)} "
+        f"slow_stores={s.get('slow_mem_stores', 0)} interp_compiled={s.get('interp_fallback_compiled', 0)} "
+        f"interp_calls={s.get('interp_fallback_calls', 0)}"
+    )
+    if res.get("reset_performed"):
+        print("  (Counters reset after snapshot)")
+
+
 def main():
     parser = argparse.ArgumentParser(description="86Box IPC Control & Telemetry Client")
     parser.add_argument("-s", "--socket", help="Path to 86Box IPC socket (default: autodetect or /tmp/86box-ipc-latest.sock)")
@@ -282,6 +349,12 @@ def main():
 
     p_disarm = subparsers.add_parser("disarm-trigger", help="Disarm dynamic trigger")
     p_disarm.set_defaults(func=cmd_disarm_trigger)
+
+    # dynarec-stats
+    p_stats = subparsers.add_parser("dynarec-stats", help="Query live dynarec telemetry counters")
+    p_stats.add_argument("--reset", action="store_true", help="Reset counters after snapshotting")
+    p_stats.add_argument("--json", action="store_true", help="Output raw JSON payload")
+    p_stats.set_defaults(func=cmd_dynarec_stats)
 
     # raw
     p_raw = subparsers.add_parser("raw", help="Send raw JSON-RPC string")

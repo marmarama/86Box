@@ -482,6 +482,8 @@ codegen_handle_jit_event(void)
 {
     uint64_t t_event_start = codegen_profile_active ? host_rdtsc() : 0;
 
+    codegen_stats.jit_event_entries++;
+
     /* 1. Synchronize guest TSC with cycles elapsed in the JIT (also runs timer_process if target reached) */
     update_tsc();
 
@@ -496,6 +498,7 @@ codegen_handle_jit_event(void)
         cpu_end_block_after_ins || cpu_flush_pending || codegen_code_write_pending ||
         cpu_is_halted || cpu_cache_enabled || cpu_force_interpreter || cpu_override_dynarec ||
         trap || (!CACHE_ON()) || is_quit || dopause || !cpu_thread_run) {
+        codegen_stats.jit_event_exited++;
         if (codegen_profile_active) {
             uint64_t elapsed = host_rdtsc() - t_event_start;
             codegen_host_profile.tsc_c_timers_devices += elapsed;
@@ -507,6 +510,7 @@ codegen_handle_jit_event(void)
 
     /* 4. If cycles remaining in current slice, we can stay in JIT */
     if (cpu_state._cycles > 0) {
+        codegen_stats.jit_event_replenished++;
         if (codegen_hang_detect_active)
             codegen_dump_notify_event();
         if (codegen_profile_active) {
@@ -534,6 +538,7 @@ codegen_handle_jit_event(void)
         dyn_cycles_start   = cpu_state._cycles;
         cycles_old         = cpu_state._cycles;
         dyn_oldcyc         = cpu_state._cycles;
+        codegen_stats.jit_event_replenished++;
         if (codegen_hang_detect_active)
             codegen_dump_notify_event();
         if (codegen_profile_active) {
@@ -547,6 +552,7 @@ codegen_handle_jit_event(void)
 
     /* 7. Quantum (1 ms) exhausted: In-JIT real-time host pacing & housekeeping */
     if (codegen_pace_tick_in_jit()) {
+        codegen_stats.jit_event_replenished++;
         if (codegen_hang_detect_active)
             codegen_dump_notify_event();
         if (codegen_profile_active) {
@@ -559,6 +565,7 @@ codegen_handle_jit_event(void)
     }
 
     /* Quantum exhausted; return 0 to exit back to C loop */
+    codegen_stats.jit_event_exited++;
     if (codegen_profile_active) {
         uint64_t elapsed = host_rdtsc() - t_event_start;
         codegen_host_profile.tsc_c_timers_devices += elapsed;
@@ -995,6 +1002,7 @@ exec386_dynarec_dyn(void)
     cpu_update_exit_request();
     if (codegen_code_write_pending)
         codegen_flush_code_writes();
+    codegen_stats.exec_dyn_calls++;
     uint16_t prev_block_nr = cpu_state.last_block_nr;
     int      prev_exit_idx = cpu_state.last_exit_idx;
     cpu_state.last_block_nr = 0;
@@ -1020,6 +1028,7 @@ exec386_dynarec_dyn(void)
     if (!cpu_state.abrt && (_mem_exec[phys_addr >> MEM_GRANULARITY_BITS] == NULL)) {
 #ifdef USE_NEW_DYNAREC
         cpu_state.last_block_nr = 0;
+        codegen_stats.exec_dyn_dev_interp++;
 #endif
         exec386_dynarec_int();
         return;
@@ -1136,6 +1145,7 @@ exec386_dynarec_dyn(void)
             const int had_no_immediates      = !!(block->flags & CODEBLOCK_NO_IMMEDIATES);
             const uint16_t last_epoch_before = block->dirty_list_last_epoch;
 
+            codegen_stats.compiles_smc_dirty++;
             block->flags &= ~CODEBLOCK_WAS_RECOMPILED;
             if (had_byte_mask) {
                 if (!had_no_immediates) {
@@ -1157,12 +1167,14 @@ exec386_dynarec_dyn(void)
                     if (block->dirty_list_recompile_hits >= DYNAREC_S03B_NO_IMM_THRESHOLD) {
                         block->flags |= CODEBLOCK_NO_IMMEDIATES;
                         block->dirty_list_last_epoch = 0;
+                        codegen_stats.no_imm_promotions++;
                     }
                 }
             } else {
                 block->dirty_list_recompile_hits = 0;
                 block->dirty_list_last_epoch     = 0;
                 block->flags |= CODEBLOCK_BYTE_MASK;
+                codegen_stats.byte_mask_promotions++;
             }
         }
         if (valid_block && (block->flags & CODEBLOCK_WAS_RECOMPILED) && (block->flags & CODEBLOCK_STATIC_TOP) && block->TOP != (cpu_state.TOP & 7))
@@ -1173,6 +1185,7 @@ exec386_dynarec_dyn(void)
             /* FPU top-of-stack does not match the value this block was compiled
                with, re-compile using dynamic top-of-stack*/
 #    ifdef USE_NEW_DYNAREC
+            codegen_stats.compiles_static_top_miss++;
             block->flags &= ~(CODEBLOCK_STATIC_TOP | CODEBLOCK_WAS_RECOMPILED);
 #    else
             block->flags &= ~CODEBLOCK_STATIC_TOP;
@@ -1192,6 +1205,7 @@ exec386_dynarec_dyn(void)
 #    ifndef USE_NEW_DYNAREC
         codeblock_hash[hash] = block;
 #    else
+        codegen_stats.exec_dyn_hits++;
         dynarec_link_previous_block(block, prev_block_nr, prev_exit_idx);
         if (!codegen_dump_is_active() && !codegen_profile_active) {
             block->exec_count++;

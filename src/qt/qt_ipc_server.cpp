@@ -540,17 +540,109 @@ IPCServer::handleStop(const QJsonObject &/*params*/, QString &/*errorMsg*/)
 }
 
 QJsonObject
-IPCServer::handleDynarecGetStats(const QJsonObject &/*params*/, QString &errorMsg)
+IPCServer::handleDynarecGetStats(const QJsonObject &params, QString &errorMsg)
 {
 #ifdef USE_NEW_DYNAREC
+    uint64_t valid_blocks = 0, active_links = 0, alloc_blocks = 0, elapsed_ns = 0;
+    codegen_stats_snapshot(&valid_blocks, &active_links, &alloc_blocks, &elapsed_ns);
+
     QJsonObject res;
     res[QStringLiteral("link_mask")]      = static_cast<int>(codegen_link_mask);
     res[QStringLiteral("dump_active")]    = static_cast<bool>(codegen_dump_is_active());
     res[QStringLiteral("profile_active")] = static_cast<bool>(codegen_profile_active);
+    res[QStringLiteral("stats_active")]   = static_cast<bool>(codegen_stats_active);
     res[QStringLiteral("hang_detect")]    = static_cast<bool>(codegen_hang_detect_active);
     res[QStringLiteral("trigger_armed")]  = static_cast<bool>(codegen_trigger.armed);
+
+    QJsonObject stats;
+    stats[QStringLiteral("elapsed_ns")]                  = static_cast<qint64>(elapsed_ns);
+    stats[QStringLiteral("elapsed_s")]                   = static_cast<double>(elapsed_ns) / 1e9;
+    stats[QStringLiteral("live_blocks")]                 = static_cast<qint64>(valid_blocks);
+    stats[QStringLiteral("live_links")]                  = static_cast<qint64>(active_links);
+    stats[QStringLiteral("allocator_blocks_used")]       = static_cast<qint64>(alloc_blocks);
+    stats[QStringLiteral("compiles_total")]              = static_cast<qint64>(codegen_stats.compiles_total);
+    stats[QStringLiteral("compiles_fresh")]              = static_cast<qint64>(codegen_stats.compiles_fresh);
+    stats[QStringLiteral("compiles_smc_dirty")]          = static_cast<qint64>(codegen_stats.compiles_smc_dirty);
+    stats[QStringLiteral("compiles_static_top_miss")]    = static_cast<qint64>(codegen_stats.compiles_static_top_miss);
+    stats[QStringLiteral("compiles_aborted")]            = static_cast<qint64>(codegen_stats.compiles_aborted);
+    stats[QStringLiteral("evictions_random")]            = static_cast<qint64>(codegen_stats.evictions_random);
+    stats[QStringLiteral("evictions_overflow")]          = static_cast<qint64>(codegen_stats.evictions_overflow);
+    stats[QStringLiteral("deletes_smc")]                 = static_cast<qint64>(codegen_stats.deletes_smc);
+    stats[QStringLiteral("deletes_explicit")]            = static_cast<qint64>(codegen_stats.deletes_explicit);
+    stats[QStringLiteral("invalidates_smc_page")]        = static_cast<qint64>(codegen_stats.invalidates_smc_page);
+    stats[QStringLiteral("invalidates_smc_byte")]        = static_cast<qint64>(codegen_stats.invalidates_smc_byte);
+    stats[QStringLiteral("byte_mask_promotions")]        = static_cast<qint64>(codegen_stats.byte_mask_promotions);
+    stats[QStringLiteral("no_imm_promotions")]           = static_cast<qint64>(codegen_stats.no_imm_promotions);
+    stats[QStringLiteral("cache_resets")]                = static_cast<qint64>(codegen_stats.cache_resets);
+    stats[QStringLiteral("links_created")]               = static_cast<qint64>(codegen_stats.links_created);
+    stats[QStringLiteral("links_retargeted")]            = static_cast<qint64>(codegen_stats.links_retargeted);
+    stats[QStringLiteral("unlinks")]                     = static_cast<qint64>(codegen_stats.unlinks);
+    stats[QStringLiteral("block_chunk_overflows")]       = static_cast<qint64>(codegen_stats.block_chunk_overflows);
+    stats[QStringLiteral("host_bytes_emitted")]          = static_cast<qint64>(codegen_stats.host_bytes_emitted);
+    stats[QStringLiteral("guest_bytes_compiled")]        = static_cast<qint64>(codegen_stats.guest_bytes_compiled);
+    stats[QStringLiteral("guest_insns_compiled")]        = static_cast<qint64>(codegen_stats.guest_insns_compiled);
+    stats[QStringLiteral("unrolled_blocks")]             = static_cast<qint64>(codegen_stats.unrolled_blocks);
+    stats[QStringLiteral("uops_initial")]                = static_cast<qint64>(codegen_stats.uops_initial);
+    stats[QStringLiteral("uops_post_lower")]             = static_cast<qint64>(codegen_stats.uops_post_lower);
+    stats[QStringLiteral("uops_post_unroll")]            = static_cast<qint64>(codegen_stats.uops_post_unroll);
+    stats[QStringLiteral("uops_post_peephole")]          = static_cast<qint64>(codegen_stats.uops_post_peephole);
+    stats[QStringLiteral("uops_peephole_folded")]        = static_cast<qint64>(codegen_stats.uops_peephole_folded);
+    stats[QStringLiteral("uops_dse_killed")]             = static_cast<qint64>(codegen_stats.uops_dse_killed);
+    stats[QStringLiteral("uops_reg_dead_killed")]        = static_cast<qint64>(codegen_stats.uops_reg_dead_killed);
+    stats[QStringLiteral("uops_active_final")]           = static_cast<qint64>(codegen_stats.uops_active_final);
+    stats[QStringLiteral("uops_rebuild_c_elided")]       = static_cast<qint64>(codegen_stats.uops_rebuild_c_elided);
+    stats[QStringLiteral("uops_rebuild_c_emitted")]      = static_cast<qint64>(codegen_stats.uops_rebuild_c_emitted);
+    stats[QStringLiteral("uops_mov_renamed")]            = static_cast<qint64>(codegen_stats.uops_mov_renamed);
+    stats[QStringLiteral("uops_mov_imm_direct")]         = static_cast<qint64>(codegen_stats.uops_mov_imm_direct);
+    stats[QStringLiteral("reg_reloads")]                 = static_cast<qint64>(codegen_stats.reg_reloads);
+    stats[QStringLiteral("reg_writebacks")]              = static_cast<qint64>(codegen_stats.reg_writebacks);
+    stats[QStringLiteral("reg_writebacks_skipped_dead")] = static_cast<qint64>(codegen_stats.reg_writebacks_skipped_dead);
+    stats[QStringLiteral("reg_victim_evicts")]           = static_cast<qint64>(codegen_stats.reg_victim_evicts);
+    stats[QStringLiteral("reg_victim_dirty_spills")]     = static_cast<qint64>(codegen_stats.reg_victim_dirty_spills);
+    stats[QStringLiteral("reg_flushes")]                 = static_cast<qint64>(codegen_stats.reg_flushes);
+    stats[QStringLiteral("reg_flush_invalidates")]       = static_cast<qint64>(codegen_stats.reg_flush_invalidates);
+    stats[QStringLiteral("mem_cold_deferred")]           = static_cast<qint64>(codegen_stats.mem_cold_deferred);
+    stats[QStringLiteral("mem_cold_eager")]              = static_cast<qint64>(codegen_stats.mem_cold_eager);
+    stats[QStringLiteral("exec_dyn_calls")]              = static_cast<qint64>(codegen_stats.exec_dyn_calls);
+    stats[QStringLiteral("exec_dyn_hits")]               = static_cast<qint64>(codegen_stats.exec_dyn_hits);
+    stats[QStringLiteral("exec_dyn_dev_interp")]         = static_cast<qint64>(codegen_stats.exec_dyn_dev_interp);
+    stats[QStringLiteral("c_dispatch_entries")]          = static_cast<qint64>(codegen_stats.c_dispatch_entries);
+    stats[QStringLiteral("c_dispatch_hits")]             = static_cast<qint64>(codegen_stats.c_dispatch_hits);
+    stats[QStringLiteral("c_dispatch_tree_hits")]        = static_cast<qint64>(codegen_stats.c_dispatch_tree_hits);
+    stats[QStringLiteral("c_dispatch_misses")]           = static_cast<qint64>(codegen_stats.c_dispatch_misses);
+    stats[QStringLiteral("c_dispatch_miss_event")]       = static_cast<qint64>(codegen_stats.c_dispatch_miss_event);
+    stats[QStringLiteral("c_dispatch_miss_state")]       = static_cast<qint64>(codegen_stats.c_dispatch_miss_state);
+    stats[QStringLiteral("c_dispatch_miss_tlb")]         = static_cast<qint64>(codegen_stats.c_dispatch_miss_tlb);
+    stats[QStringLiteral("c_dispatch_miss_dev_mem")]     = static_cast<qint64>(codegen_stats.c_dispatch_miss_dev_mem);
+    stats[QStringLiteral("jit_event_entries")]           = static_cast<qint64>(codegen_stats.jit_event_entries);
+    stats[QStringLiteral("jit_event_replenished")]       = static_cast<qint64>(codegen_stats.jit_event_replenished);
+    stats[QStringLiteral("jit_event_exited")]            = static_cast<qint64>(codegen_stats.jit_event_exited);
+    stats[QStringLiteral("interp_fallback_compiled")]    = static_cast<qint64>(codegen_stats.interp_fallback_compiled);
+    stats[QStringLiteral("slow_mem_loads")]              = static_cast<qint64>(codegen_stats.slow_mem_loads);
+    stats[QStringLiteral("slow_mem_stores")]             = static_cast<qint64>(codegen_stats.slow_mem_stores);
+    stats[QStringLiteral("interp_fallback_calls")]       = static_cast<qint64>(codegen_stats.interp_fallback_calls);
+
+    QJsonArray fallbacks;
+    for (int i = 0; i < CODEGEN_STATS_FALLBACK_SLOTS; i++) {
+        if (codegen_stats.fallbacks[i].fn_addr && codegen_stats.fallbacks[i].count) {
+            QJsonObject fobj;
+            fobj[QStringLiteral("fn_addr")]         = QStringLiteral("0x%1").arg(static_cast<qulonglong>(codegen_stats.fallbacks[i].fn_addr), 0, 16);
+            fobj[QStringLiteral("count")]           = static_cast<qint64>(codegen_stats.fallbacks[i].count);
+            fobj[QStringLiteral("sample_pc")]       = QStringLiteral("0x%1").arg(codegen_stats.fallbacks[i].sample_pc, 8, 16, QLatin1Char('0'));
+            fobj[QStringLiteral("sample_fetchdat")] = QStringLiteral("0x%1").arg(codegen_stats.fallbacks[i].sample_fetchdat, 8, 16, QLatin1Char('0'));
+            fallbacks.append(fobj);
+        }
+    }
+    stats[QStringLiteral("fallbacks")] = fallbacks;
+    res[QStringLiteral("stats")] = stats;
+
+    if (params.value(QStringLiteral("reset")).toBool()) {
+        codegen_stats_reset();
+        res[QStringLiteral("reset_performed")] = true;
+    }
     return res;
 #else
+    (void) params;
     errorMsg = QStringLiteral("Dynarec is not enabled in this build");
     return {};
 #endif

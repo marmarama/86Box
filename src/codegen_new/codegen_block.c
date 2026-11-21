@@ -58,7 +58,7 @@ static int block_num;
 int        block_pos;
 
 uint32_t codegen_endpc;
-static uint32_t codegen_active_links = 0;
+uint32_t codegen_active_links = 0;
 
 int        codegen_block_cycles;
 static int codegen_block_ins;
@@ -304,6 +304,7 @@ codegen_reset(void)
 {
     int c;
 
+    codegen_stats.cache_resets++;
     for (c = 1; c < BLOCK_SIZE; c++) {
         codeblock_t *block = &codeblock[c];
 
@@ -673,6 +674,9 @@ codegen_link_exit(codeblock_t *src_block, int exit_idx, codeblock_t *dst_block)
         link->target_block = BLOCK_INVALID;
         if (codegen_active_links > 0)
             codegen_active_links--;
+        codegen_stats.links_retargeted++;
+    } else {
+        codegen_stats.links_created++;
     }
 
     /* Patch displacement: rel32 relative to end of the 5-byte JMP instruction. */
@@ -725,6 +729,7 @@ codegen_unlink_block(codeblock_t *block)
             link->target_pc = BLOCK_PC_INVALID;
         if (codegen_active_links > 0)
             codegen_active_links--;
+        codegen_stats.unlinks++;
 
         block->first_incoming_link = link->next_link;
         link->prev_link = LINK_NONE;
@@ -739,6 +744,7 @@ codegen_unlink_block(codeblock_t *block)
             block->links[i].target_block = BLOCK_INVALID;
             if (codegen_active_links > 0)
                 codegen_active_links--;
+            codegen_stats.unlinks++;
         }
         if (block->links[i].jmp_disp_ptr && block->links[i].unlinked_target) {
             patch_jmp_disp(block->links[i].jmp_disp_ptr, block->links[i].unlinked_target);
@@ -777,6 +783,7 @@ delete_block(codeblock_t *block)
 {
     uint32_t old_pc = block->pc;
 
+    codegen_stats.deletes_explicit++;
     if (codegen_dump_is_active() && (block->flags & CODEBLOCK_WAS_RECOMPILED))
         codegen_dump_exec_block(block, 2);
 
@@ -804,6 +811,7 @@ delete_block(codeblock_t *block)
 static void
 delete_dirty_block(codeblock_t *block)
 {
+    codegen_stats.deletes_smc++;
     if (codegen_dump_is_active() && (block->flags & CODEBLOCK_WAS_RECOMPILED))
         codegen_dump_exec_block(block, 1);
 
@@ -840,6 +848,7 @@ codegen_delete_random_block(int required_mem_block)
 
             if (block->valid && (!required_mem_block || block->head_mem_block)) {
                 evict_probe = (block_nr + 1) & BLOCK_MASK;
+                codegen_stats.evictions_random++;
                 delete_block(block);
                 return;
             }
@@ -859,6 +868,10 @@ codegen_check_flush(page_t *page, UNUSED(uint64_t mask), UNUSED(uint32_t phys_ad
         uint16_t     next_block = block->next;
 
         if (*block->dirty_mask & block->page_mask) {
+            if (block->flags & CODEBLOCK_BYTE_MASK)
+                codegen_stats.invalidates_smc_byte++;
+            else
+                codegen_stats.invalidates_smc_page++;
             invalidate_block(block);
         }
 #ifndef RELEASE_BUILD
@@ -875,6 +888,10 @@ codegen_check_flush(page_t *page, UNUSED(uint64_t mask), UNUSED(uint32_t phys_ad
         uint16_t     next_block = block->next_2;
 
         if (*block->dirty_mask2 & block->page_mask2) {
+            if (block->flags & CODEBLOCK_BYTE_MASK)
+                codegen_stats.invalidates_smc_byte++;
+            else
+                codegen_stats.invalidates_smc_page++;
             invalidate_block(block);
         }
 #ifndef RELEASE_BUILD
@@ -905,6 +922,7 @@ codegen_block_init(uint32_t phys_addr)
     codeblock_t *block;
     page_t      *page = &pages[phys_addr >> 12];
 
+    codegen_stats.compiles_fresh++;
     if (!page->block)
         mem_flush_write_page(phys_addr, cs + cpu_state.pc);
     block = block_free_list_get();
@@ -1033,6 +1051,7 @@ codegen_block_remove(void)
 {
     codeblock_t *block = &codeblock[block_current];
 
+    codegen_stats.compiles_aborted++;
     delete_block(block);
 
     recomp_page = -1;
@@ -1265,6 +1284,10 @@ codegen_block_end_recompile(codeblock_t *block)
             uop_EXIT_BLOCK(ir_data, 1, block->links[1].target_pc);
         }
     }
+    codegen_stats.compiles_total++;
+    codegen_stats.guest_insns_compiled += (uint64_t) block->ins;
+    if (codegen_endpc > block->pc)
+        codegen_stats.guest_bytes_compiled += (uint64_t) (codegen_endpc - block->pc);
     codegen_ir_compile(ir_data, block);
 }
 
@@ -1336,12 +1359,17 @@ codegen_handle_dispatch(void)
     int      prev_exit_idx = cpu_state.last_exit_idx;
     cpu_state.last_block_nr = 0;
 
+    codegen_stats.c_dispatch_entries++;
+
     /* 1. Cycle & asynchronous event check: */
     cpu_update_exit_request();
     if (cpu_state._cycles <= 0 || cpu_state.exit_request ||
         ((cpu_state.flags & I_FLAG) && pic.int_pending && !cpu_end_block_after_ins)) {
-        if (!codegen_handle_jit_event())
+        if (!codegen_handle_jit_event()) {
+            codegen_stats.c_dispatch_miss_event++;
+            codegen_stats.c_dispatch_misses++;
             return NULL; /* Exit JIT to C dispatcher */
+        }
     }
 
     uint64_t t_dispatch_start = codegen_profile_active ? host_rdtsc() : 0;
@@ -1351,6 +1379,8 @@ codegen_handle_dispatch(void)
 
     if (UNLIKELY(cpu_state.abrt || cpu_state.exit_request || cpu_is_halted ||
                  cpu_flush_pending || cpu_end_block_after_ins || !is_dynarec_active())) {
+        codegen_stats.c_dispatch_miss_state++;
+        codegen_stats.c_dispatch_misses++;
         if (codegen_profile_active) {
             uint64_t elapsed = host_rdtsc() - t_dispatch_start;
             codegen_host_profile.tsc_c_dispatcher += elapsed;
@@ -1372,6 +1402,8 @@ codegen_handle_dispatch(void)
         uintptr_t lookup = (uintptr_t) readlookup2[pc >> 12];
         if (lookup == (uintptr_t) -1) {
             cpu_state.last_block_nr = prev_block_nr;
+            codegen_stats.c_dispatch_miss_tlb++;
+            codegen_stats.c_dispatch_misses++;
             if (codegen_profile_active) {
                 uint64_t elapsed = host_rdtsc() - t_dispatch_start;
                 codegen_host_profile.tsc_c_dispatcher += elapsed;
@@ -1385,6 +1417,8 @@ codegen_handle_dispatch(void)
 
     /* Check device memory execution fallback */
     if (UNLIKELY(_mem_exec[phys_addr >> MEM_GRANULARITY_BITS] == NULL)) {
+        codegen_stats.c_dispatch_miss_dev_mem++;
+        codegen_stats.c_dispatch_misses++;
         if (codegen_profile_active) {
             uint64_t elapsed = host_rdtsc() - t_dispatch_start;
             codegen_host_profile.tsc_c_dispatcher += elapsed;
@@ -1430,10 +1464,12 @@ codegen_handle_dispatch(void)
             block = tree_block;
             codeblock_hash[hash] = get_block_nr(block);
             valid = 1;
+            codegen_stats.c_dispatch_tree_hits++;
         }
     }
 
     if (valid) {
+        codegen_stats.c_dispatch_hits++;
         if ((block->flags & CODEBLOCK_BYTE_MASK) && !(block->flags & CODEBLOCK_NO_IMMEDIATES) &&
             block->dirty_list_recompile_hits) {
             block->dirty_list_recompile_hits = 0;
@@ -1455,6 +1491,7 @@ codegen_handle_dispatch(void)
 
     /* Cache miss / compile needed -> preserve prev_block_nr so C dispatcher can link after compiling */
     cpu_state.last_block_nr = prev_block_nr;
+    codegen_stats.c_dispatch_misses++;
     if (codegen_profile_active) {
         uint64_t elapsed = host_rdtsc() - t_dispatch_start;
         codegen_host_profile.tsc_c_dispatcher += elapsed;

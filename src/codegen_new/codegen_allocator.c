@@ -20,6 +20,7 @@
 #include "codegen.h"
 #include "codegen_allocator.h"
 #include "codegen_backend.h"
+#include "codegen_dump.h"
 
 struct mem_code_block_t;
 
@@ -138,6 +139,7 @@ codegen_allocator_allocate(mem_block_t *parent, int code_block)
                    ->next, so reading it after would end the walk early. */
                 mem_code_block_t *next = mem_code_block->next;
                 if (code_block != mem_code_block->number) {
+                    codegen_stats.evictions_overflow++;
                     codegen_delete_block(&codeblock[mem_code_block->number]);
                 }
                 mem_code_block = next;
@@ -158,6 +160,7 @@ block_allocate:
 
     block->code_block = code_block;
     if (parent) {
+        codegen_stats.block_chunk_overflows++;
         /*Add to parent list*/
         if (parent->tail) {
             mem_blocks[parent->tail - 1].next = block_nr;

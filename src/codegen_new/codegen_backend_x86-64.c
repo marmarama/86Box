@@ -201,20 +201,25 @@ build_load_routine(codeblock_t *block, int size, int is_float)
     host_x86_MOV32_REG_REG(block, REG_EDI, REG_ECX);
 #    endif
     if (size == 1 && !is_float) {
-        host_x86_CALL(block, codegen_profile_active ? (void *) codegen_profile_readmembl : (void *) readmembl);
+        host_x86_CALL(block, codegen_profile_active ? (void *) codegen_profile_readmembl
+                                                    : (codegen_stats_active ? (void *) codegen_stats_readmembl : (void *) readmembl));
         host_x86_MOVZX_REG_32_8(block, REG_ECX, REG_EAX);
     } else if (size == 2 && !is_float) {
-        host_x86_CALL(block, codegen_profile_active ? (void *) codegen_profile_readmemwl : (void *) readmemwl);
+        host_x86_CALL(block, codegen_profile_active ? (void *) codegen_profile_readmemwl
+                                                    : (codegen_stats_active ? (void *) codegen_stats_readmemwl : (void *) readmemwl));
         host_x86_MOVZX_REG_32_16(block, REG_ECX, REG_EAX);
     } else if (size == 4 && !is_float) {
-        host_x86_CALL(block, codegen_profile_active ? (void *) codegen_profile_readmemll : (void *) readmemll);
+        host_x86_CALL(block, codegen_profile_active ? (void *) codegen_profile_readmemll
+                                                    : (codegen_stats_active ? (void *) codegen_stats_readmemll : (void *) readmemll));
         host_x86_MOV32_REG_REG(block, REG_ECX, REG_EAX);
     } else if (size == 4 && is_float) {
-        host_x86_CALL(block, codegen_profile_active ? (void *) codegen_profile_readmemll : (void *) readmemll);
+        host_x86_CALL(block, codegen_profile_active ? (void *) codegen_profile_readmemll
+                                                    : (codegen_stats_active ? (void *) codegen_stats_readmemll : (void *) readmemll));
         host_x86_MOVD_XREG_REG(block, REG_XMM_TEMP, REG_EAX);
         host_x86_CVTSS2SD_XREG_XREG(block, REG_XMM_TEMP, REG_XMM_TEMP);
     } else if (size == 8) {
-        host_x86_CALL(block, codegen_profile_active ? (void *) codegen_profile_readmemql : (void *) readmemql);
+        host_x86_CALL(block, codegen_profile_active ? (void *) codegen_profile_readmemql
+                                                    : (codegen_stats_active ? (void *) codegen_stats_readmemql : (void *) readmemql));
         host_x86_MOVQ_XREG_REG(block, REG_XMM_TEMP, REG_RAX);
     }
     emit_slowpath_call_leave(block);
@@ -302,13 +307,17 @@ build_store_routine(codeblock_t *block, int size, int is_float)
         host_x86_MOV32_REG_REG(block, REG_ESI, REG_ECX); // data
 #    endif
     if (size == 1)
-        host_x86_CALL(block, codegen_profile_active ? (void *) codegen_profile_writemembl : (void *) writemembl);
+        host_x86_CALL(block, codegen_profile_active ? (void *) codegen_profile_writemembl
+                                                    : (codegen_stats_active ? (void *) codegen_stats_writemembl : (void *) writemembl));
     else if (size == 2)
-        host_x86_CALL(block, codegen_profile_active ? (void *) codegen_profile_writememwl : (void *) writememwl);
+        host_x86_CALL(block, codegen_profile_active ? (void *) codegen_profile_writememwl
+                                                    : (codegen_stats_active ? (void *) codegen_stats_writememwl : (void *) writememwl));
     else if (size == 4)
-        host_x86_CALL(block, codegen_profile_active ? (void *) codegen_profile_writememll : (void *) writememll);
+        host_x86_CALL(block, codegen_profile_active ? (void *) codegen_profile_writememll
+                                                    : (codegen_stats_active ? (void *) codegen_stats_writememll : (void *) writememll));
     else if (size == 8)
-        host_x86_CALL(block, codegen_profile_active ? (void *) codegen_profile_writememql : (void *) writememql);
+        host_x86_CALL(block, codegen_profile_active ? (void *) codegen_profile_writememql
+                                                    : (codegen_stats_active ? (void *) codegen_stats_writememql : (void *) writememql));
     emit_slowpath_call_leave(block);
     host_x86_MOVZX_REG_ABS_32_8(block, REG_ESI, &cpu_state.abrt);
     host_x86_RET(block);

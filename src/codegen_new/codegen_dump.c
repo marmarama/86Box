@@ -8,6 +8,7 @@
 #include <86box/86box.h>
 #include "cpu.h"
 #include <86box/mem.h>
+#include <86box/plat.h>
 #include <86box/plat_unused.h>
 #include <86box/video.h>
 
@@ -19,6 +20,7 @@
 #include "386_common.h"
 
 #include "codegen.h"
+#include "codegen_allocator.h"
 #include "codegen_backend.h"
 #include "codegen_ir.h"
 #include "codegen_dump.h"
@@ -32,7 +34,12 @@ static uint32_t compile_seq_counter   = 0;
 bdump_host_profile_t codegen_host_profile             = {0};
 int                  codegen_profile_active           = 0;
 int                  codegen_hang_detect_active       = 0;
+int                  codegen_stats_active             = 0;
 codeblock_t         *codegen_current_executing_block  = NULL;
+codegen_stats_t      codegen_stats                    = {0};
+
+static int  stats_print_on_exit = 0;
+static char stats_json_path[512] = "";
 static uint64_t      codegen_last_block_entry_tsc     = 0;
 static uint64_t      codegen_last_block_callouts      = 0;
 
@@ -261,16 +268,372 @@ codegen_dump_init(void)
         }
     }
 
+    if (!codegen_stats.start_ns)
+        codegen_stats.start_ns = plat_get_time_ns();
+
+    const char *stats_env      = getenv("BOX86_STATS");
+    const char *stats_json_env = getenv("BOX86_STATS_JSON");
+    if (stats_env && (strcmp(stats_env, "1") == 0 || strcasecmp(stats_env, "true") == 0)) {
+        codegen_stats_active = 1;
+        stats_print_on_exit  = 1;
+    }
+    if (stats_json_env && stats_json_env[0]) {
+        codegen_stats_active = 1;
+        snprintf(stats_json_path, sizeof(stats_json_path), "%s", stats_json_env);
+    }
+
     if (dump_active || perf_map_active || codegen_hang_detect_active) {
         atexit(codegen_dump_close);
         signal(SIGINT, codegen_hang_sig_handler);
         signal(SIGTERM, codegen_hang_sig_handler);
+    } else if (stats_print_on_exit || stats_json_path[0]) {
+        atexit(codegen_dump_close);
     }
+}
+
+void
+codegen_stats_reset(void)
+{
+    memset(&codegen_stats, 0, sizeof(codegen_stats));
+    codegen_stats.start_ns = plat_get_time_ns();
+}
+
+void
+codegen_stats_snapshot(uint64_t *valid_blocks_out, uint64_t *active_links_out,
+                       uint64_t *alloc_blocks_out, uint64_t *elapsed_ns_out)
+{
+    uint64_t valid_blocks = 0;
+    if (codeblock) {
+        for (uint32_t c = 1; c < BLOCK_SIZE; c++) {
+            if (codeblock[c].valid)
+                valid_blocks++;
+        }
+    }
+    uint64_t now_ns = plat_get_time_ns();
+    if (valid_blocks_out)
+        *valid_blocks_out = valid_blocks;
+    if (active_links_out)
+        *active_links_out = (uint64_t) codegen_active_links;
+    if (alloc_blocks_out)
+        *alloc_blocks_out = (uint64_t) codegen_allocator_usage;
+    if (elapsed_ns_out)
+        *elapsed_ns_out = (codegen_stats.start_ns && now_ns >= codegen_stats.start_ns)
+                              ? (now_ns - codegen_stats.start_ns)
+                              : 0;
+}
+
+static void
+stats_record_fallback(uintptr_t fn_addr, uint32_t pc, uint32_t fetchdat)
+{
+    int free_idx = -1;
+    for (int i = 0; i < CODEGEN_STATS_FALLBACK_SLOTS; i++) {
+        if (codegen_stats.fallbacks[i].fn_addr == fn_addr) {
+            codegen_stats.fallbacks[i].count++;
+            return;
+        }
+        if (codegen_stats.fallbacks[i].fn_addr == 0 && free_idx == -1)
+            free_idx = i;
+    }
+    if (free_idx >= 0) {
+        codegen_stats.fallbacks[free_idx].fn_addr         = fn_addr;
+        codegen_stats.fallbacks[free_idx].count           = 1;
+        codegen_stats.fallbacks[free_idx].sample_pc       = pc;
+        codegen_stats.fallbacks[free_idx].sample_fetchdat = fetchdat;
+    }
+}
+
+uint8_t
+codegen_stats_readmembl(uint32_t a)
+{
+    codegen_stats.slow_mem_loads++;
+    return readmembl(a);
+}
+
+uint16_t
+codegen_stats_readmemwl(uint32_t a)
+{
+    codegen_stats.slow_mem_loads++;
+    return readmemwl(a);
+}
+
+uint32_t
+codegen_stats_readmemll(uint32_t a)
+{
+    codegen_stats.slow_mem_loads++;
+    return readmemll(a);
+}
+
+uint64_t
+codegen_stats_readmemql(uint32_t a)
+{
+    codegen_stats.slow_mem_loads++;
+    return readmemql(a);
+}
+
+void
+codegen_stats_writemembl(uint32_t a, uint8_t v)
+{
+    codegen_stats.slow_mem_stores++;
+    writemembl(a, v);
+}
+
+void
+codegen_stats_writememwl(uint32_t a, uint16_t v)
+{
+    codegen_stats.slow_mem_stores++;
+    writememwl(a, v);
+}
+
+void
+codegen_stats_writememll(uint32_t a, uint32_t v)
+{
+    codegen_stats.slow_mem_stores++;
+    writememll(a, v);
+}
+
+void
+codegen_stats_writememql(uint32_t a, uint64_t v)
+{
+    codegen_stats.slow_mem_stores++;
+    writememql(a, v);
+}
+
+int
+codegen_stats_call_instruction_func(uint32_t fetchdat, int (*fn)(uint32_t))
+{
+    codegen_stats.interp_fallback_calls++;
+    stats_record_fallback((uintptr_t) (void *) fn, cpu_state.oldpc, fetchdat);
+    return fn(fetchdat);
+}
+
+void
+codegen_stats_dump_report(FILE *fp)
+{
+    if (!fp)
+        return;
+
+    uint64_t valid_blocks = 0, active_links = 0, alloc_blocks = 0, elapsed_ns = 0;
+    codegen_stats_snapshot(&valid_blocks, &active_links, &alloc_blocks, &elapsed_ns);
+    double elapsed_s = (double) elapsed_ns / 1e9;
+
+    uint64_t compiles     = codegen_stats.compiles_total;
+    double   uops_init    = compiles ? (double) codegen_stats.uops_initial / (double) compiles : 0.0;
+    double   uops_lower   = compiles ? (double) codegen_stats.uops_post_lower / (double) compiles : 0.0;
+    double   uops_final   = compiles ? (double) codegen_stats.uops_active_final / (double) compiles : 0.0;
+    double   bytes_p_insn = codegen_stats.guest_insns_compiled
+                              ? (double) codegen_stats.host_bytes_emitted / (double) codegen_stats.guest_insns_compiled
+                              : 0.0;
+    uint64_t total_rb     = codegen_stats.uops_rebuild_c_elided + codegen_stats.uops_rebuild_c_emitted;
+    double   rb_elide_pct = total_rb ? (100.0 * (double) codegen_stats.uops_rebuild_c_elided / (double) total_rb) : 0.0;
+
+    fprintf(fp, "\n=== 86Box Dynarec Telemetry Summary (elapsed=%.3fs, mode=%s) ===\n",
+            elapsed_s, codegen_profile_active ? "profile+rdtsc" : "zero-perturbation");
+    fprintf(fp, "Cache & Churn:\n");
+    fprintf(fp, "  compiles=%llu (fresh=%llu, smc_dirty=%llu, static_top=%llu, aborted=%llu, unrolled=%llu)\n",
+            (unsigned long long) codegen_stats.compiles_total,
+            (unsigned long long) codegen_stats.compiles_fresh,
+            (unsigned long long) codegen_stats.compiles_smc_dirty,
+            (unsigned long long) codegen_stats.compiles_static_top_miss,
+            (unsigned long long) codegen_stats.compiles_aborted,
+            (unsigned long long) codegen_stats.unrolled_blocks);
+    fprintf(fp, "  smc_flushes: page_inv=%llu byte_inv=%llu deletes_smc=%llu byte_mask_promo=%llu no_imm_promo=%llu\n",
+            (unsigned long long) codegen_stats.invalidates_smc_page,
+            (unsigned long long) codegen_stats.invalidates_smc_byte,
+            (unsigned long long) codegen_stats.deletes_smc,
+            (unsigned long long) codegen_stats.byte_mask_promotions,
+            (unsigned long long) codegen_stats.no_imm_promotions);
+    fprintf(fp, "  evictions: random=%llu alloc_overflow=%llu deletes=%llu resets=%llu chunk_overflows=%llu\n",
+            (unsigned long long) codegen_stats.evictions_random,
+            (unsigned long long) codegen_stats.evictions_overflow,
+            (unsigned long long) codegen_stats.deletes_explicit,
+            (unsigned long long) codegen_stats.cache_resets,
+            (unsigned long long) codegen_stats.block_chunk_overflows);
+    fprintf(fp, "  links: created=%llu retargeted=%llu unlinks=%llu live_links=%llu live_blocks=%llu alloc_blocks=%llu/%d\n",
+            (unsigned long long) codegen_stats.links_created,
+            (unsigned long long) codegen_stats.links_retargeted,
+            (unsigned long long) codegen_stats.unlinks,
+            (unsigned long long) active_links,
+            (unsigned long long) valid_blocks,
+            (unsigned long long) alloc_blocks,
+            MEM_BLOCK_NR);
+    fprintf(fp, "Compiler & RegAlloc:\n");
+    fprintf(fp, "  guest_insns=%llu guest_bytes=%llu host_bytes=%llu (%.2f host_B/guest_insn)\n",
+            (unsigned long long) codegen_stats.guest_insns_compiled,
+            (unsigned long long) codegen_stats.guest_bytes_compiled,
+            (unsigned long long) codegen_stats.host_bytes_emitted,
+            bytes_p_insn);
+    fprintf(fp, "  uops/block: init=%.1f lower=%.1f final=%.1f | peephole_folded=%llu dse_killed=%llu reg_dead_killed=%llu\n",
+            uops_init, uops_lower, uops_final,
+            (unsigned long long) codegen_stats.uops_peephole_folded,
+            (unsigned long long) codegen_stats.uops_dse_killed,
+            (unsigned long long) codegen_stats.uops_reg_dead_killed);
+    fprintf(fp, "  uop_opts: mov_renamed=%llu mov_imm_direct=%llu rebuild_c_elided=%llu/%llu (%.1f%%)\n",
+            (unsigned long long) codegen_stats.uops_mov_renamed,
+            (unsigned long long) codegen_stats.uops_mov_imm_direct,
+            (unsigned long long) codegen_stats.uops_rebuild_c_elided,
+            (unsigned long long) total_rb,
+            rb_elide_pct);
+    fprintf(fp, "  regalloc: reloads=%llu writebacks=%llu wb_skipped_dead=%llu victim_evicts=%llu victim_spills=%llu\n",
+            (unsigned long long) codegen_stats.reg_reloads,
+            (unsigned long long) codegen_stats.reg_writebacks,
+            (unsigned long long) codegen_stats.reg_writebacks_skipped_dead,
+            (unsigned long long) codegen_stats.reg_victim_evicts,
+            (unsigned long long) codegen_stats.reg_victim_dirty_spills);
+    fprintf(fp, "  flushes: barrier_flushes=%llu flush_invalidates=%llu mem_cold_deferred=%llu mem_cold_eager=%llu\n",
+            (unsigned long long) codegen_stats.reg_flushes,
+            (unsigned long long) codegen_stats.reg_flush_invalidates,
+            (unsigned long long) codegen_stats.mem_cold_deferred,
+            (unsigned long long) codegen_stats.mem_cold_eager);
+    fprintf(fp, "Dispatch & Fallbacks:\n");
+    fprintf(fp, "  exec_dyn: calls=%llu hits=%llu dev_interp=%llu\n",
+            (unsigned long long) codegen_stats.exec_dyn_calls,
+            (unsigned long long) codegen_stats.exec_dyn_hits,
+            (unsigned long long) codegen_stats.exec_dyn_dev_interp);
+    fprintf(fp, "  c_dispatch (stub misses): entries=%llu hits=%llu (tree=%llu) misses=%llu [event=%llu state=%llu tlb=%llu dev=%llu]\n",
+            (unsigned long long) codegen_stats.c_dispatch_entries,
+            (unsigned long long) codegen_stats.c_dispatch_hits,
+            (unsigned long long) codegen_stats.c_dispatch_tree_hits,
+            (unsigned long long) codegen_stats.c_dispatch_misses,
+            (unsigned long long) codegen_stats.c_dispatch_miss_event,
+            (unsigned long long) codegen_stats.c_dispatch_miss_state,
+            (unsigned long long) codegen_stats.c_dispatch_miss_tlb,
+            (unsigned long long) codegen_stats.c_dispatch_miss_dev_mem);
+    fprintf(fp, "  jit_events: entries=%llu replenished=%llu exited_to_c=%llu\n",
+            (unsigned long long) codegen_stats.jit_event_entries,
+            (unsigned long long) codegen_stats.jit_event_replenished,
+            (unsigned long long) codegen_stats.jit_event_exited);
+    fprintf(fp, "  cold_calls: slow_loads=%llu slow_stores=%llu interp_fallback_compiled=%llu interp_fallback_calls=%llu\n",
+            (unsigned long long) codegen_stats.slow_mem_loads,
+            (unsigned long long) codegen_stats.slow_mem_stores,
+            (unsigned long long) codegen_stats.interp_fallback_compiled,
+            (unsigned long long) codegen_stats.interp_fallback_calls);
+    if (codegen_stats.interp_fallback_calls > 0) {
+        fprintf(fp, "  top fallback handlers:\n");
+        for (int i = 0; i < CODEGEN_STATS_FALLBACK_SLOTS; i++) {
+            if (codegen_stats.fallbacks[i].fn_addr && codegen_stats.fallbacks[i].count) {
+                fprintf(fp, "    fn=0x%llx count=%llu sample_oldpc=0x%08x fetchdat=0x%08x\n",
+                        (unsigned long long) codegen_stats.fallbacks[i].fn_addr,
+                        (unsigned long long) codegen_stats.fallbacks[i].count,
+                        codegen_stats.fallbacks[i].sample_pc,
+                        codegen_stats.fallbacks[i].sample_fetchdat);
+            }
+        }
+    }
+    fflush(fp);
+}
+
+int
+codegen_stats_write_json(const char *path)
+{
+    if (!path || !path[0])
+        return -1;
+    FILE *fp = fopen(path, "w");
+    if (!fp)
+        return -1;
+
+    uint64_t valid_blocks = 0, active_links = 0, alloc_blocks = 0, elapsed_ns = 0;
+    codegen_stats_snapshot(&valid_blocks, &active_links, &alloc_blocks, &elapsed_ns);
+
+    fprintf(fp, "{\n");
+    fprintf(fp, "  \"elapsed_ns\": %llu,\n", (unsigned long long) elapsed_ns);
+    fprintf(fp, "  \"elapsed_s\": %.6f,\n", (double) elapsed_ns / 1e9);
+    fprintf(fp, "  \"stats_active\": %s,\n", codegen_stats_active ? "true" : "false");
+    fprintf(fp, "  \"profile_active\": %s,\n", codegen_profile_active ? "true" : "false");
+    fprintf(fp, "  \"link_mask\": %u,\n", codegen_link_mask);
+    fprintf(fp, "  \"live_blocks\": %llu,\n", (unsigned long long) valid_blocks);
+    fprintf(fp, "  \"live_links\": %llu,\n", (unsigned long long) active_links);
+    fprintf(fp, "  \"allocator_blocks_used\": %llu,\n", (unsigned long long) alloc_blocks);
+    fprintf(fp, "  \"allocator_blocks_total\": %d,\n", MEM_BLOCK_NR);
+    fprintf(fp, "  \"compiles_total\": %llu,\n", (unsigned long long) codegen_stats.compiles_total);
+    fprintf(fp, "  \"compiles_fresh\": %llu,\n", (unsigned long long) codegen_stats.compiles_fresh);
+    fprintf(fp, "  \"compiles_smc_dirty\": %llu,\n", (unsigned long long) codegen_stats.compiles_smc_dirty);
+    fprintf(fp, "  \"compiles_static_top_miss\": %llu,\n", (unsigned long long) codegen_stats.compiles_static_top_miss);
+    fprintf(fp, "  \"compiles_aborted\": %llu,\n", (unsigned long long) codegen_stats.compiles_aborted);
+    fprintf(fp, "  \"evictions_random\": %llu,\n", (unsigned long long) codegen_stats.evictions_random);
+    fprintf(fp, "  \"evictions_overflow\": %llu,\n", (unsigned long long) codegen_stats.evictions_overflow);
+    fprintf(fp, "  \"deletes_smc\": %llu,\n", (unsigned long long) codegen_stats.deletes_smc);
+    fprintf(fp, "  \"deletes_explicit\": %llu,\n", (unsigned long long) codegen_stats.deletes_explicit);
+    fprintf(fp, "  \"invalidates_smc_page\": %llu,\n", (unsigned long long) codegen_stats.invalidates_smc_page);
+    fprintf(fp, "  \"invalidates_smc_byte\": %llu,\n", (unsigned long long) codegen_stats.invalidates_smc_byte);
+    fprintf(fp, "  \"byte_mask_promotions\": %llu,\n", (unsigned long long) codegen_stats.byte_mask_promotions);
+    fprintf(fp, "  \"no_imm_promotions\": %llu,\n", (unsigned long long) codegen_stats.no_imm_promotions);
+    fprintf(fp, "  \"cache_resets\": %llu,\n", (unsigned long long) codegen_stats.cache_resets);
+    fprintf(fp, "  \"links_created\": %llu,\n", (unsigned long long) codegen_stats.links_created);
+    fprintf(fp, "  \"links_retargeted\": %llu,\n", (unsigned long long) codegen_stats.links_retargeted);
+    fprintf(fp, "  \"unlinks\": %llu,\n", (unsigned long long) codegen_stats.unlinks);
+    fprintf(fp, "  \"block_chunk_overflows\": %llu,\n", (unsigned long long) codegen_stats.block_chunk_overflows);
+    fprintf(fp, "  \"host_bytes_emitted\": %llu,\n", (unsigned long long) codegen_stats.host_bytes_emitted);
+    fprintf(fp, "  \"guest_bytes_compiled\": %llu,\n", (unsigned long long) codegen_stats.guest_bytes_compiled);
+    fprintf(fp, "  \"guest_insns_compiled\": %llu,\n", (unsigned long long) codegen_stats.guest_insns_compiled);
+    fprintf(fp, "  \"unrolled_blocks\": %llu,\n", (unsigned long long) codegen_stats.unrolled_blocks);
+    fprintf(fp, "  \"uops_initial\": %llu,\n", (unsigned long long) codegen_stats.uops_initial);
+    fprintf(fp, "  \"uops_post_lower\": %llu,\n", (unsigned long long) codegen_stats.uops_post_lower);
+    fprintf(fp, "  \"uops_post_unroll\": %llu,\n", (unsigned long long) codegen_stats.uops_post_unroll);
+    fprintf(fp, "  \"uops_post_peephole\": %llu,\n", (unsigned long long) codegen_stats.uops_post_peephole);
+    fprintf(fp, "  \"uops_peephole_folded\": %llu,\n", (unsigned long long) codegen_stats.uops_peephole_folded);
+    fprintf(fp, "  \"uops_dse_killed\": %llu,\n", (unsigned long long) codegen_stats.uops_dse_killed);
+    fprintf(fp, "  \"uops_reg_dead_killed\": %llu,\n", (unsigned long long) codegen_stats.uops_reg_dead_killed);
+    fprintf(fp, "  \"uops_active_final\": %llu,\n", (unsigned long long) codegen_stats.uops_active_final);
+    fprintf(fp, "  \"uops_rebuild_c_elided\": %llu,\n", (unsigned long long) codegen_stats.uops_rebuild_c_elided);
+    fprintf(fp, "  \"uops_rebuild_c_emitted\": %llu,\n", (unsigned long long) codegen_stats.uops_rebuild_c_emitted);
+    fprintf(fp, "  \"uops_mov_renamed\": %llu,\n", (unsigned long long) codegen_stats.uops_mov_renamed);
+    fprintf(fp, "  \"uops_mov_imm_direct\": %llu,\n", (unsigned long long) codegen_stats.uops_mov_imm_direct);
+    fprintf(fp, "  \"reg_reloads\": %llu,\n", (unsigned long long) codegen_stats.reg_reloads);
+    fprintf(fp, "  \"reg_writebacks\": %llu,\n", (unsigned long long) codegen_stats.reg_writebacks);
+    fprintf(fp, "  \"reg_writebacks_skipped_dead\": %llu,\n", (unsigned long long) codegen_stats.reg_writebacks_skipped_dead);
+    fprintf(fp, "  \"reg_victim_evicts\": %llu,\n", (unsigned long long) codegen_stats.reg_victim_evicts);
+    fprintf(fp, "  \"reg_victim_dirty_spills\": %llu,\n", (unsigned long long) codegen_stats.reg_victim_dirty_spills);
+    fprintf(fp, "  \"reg_flushes\": %llu,\n", (unsigned long long) codegen_stats.reg_flushes);
+    fprintf(fp, "  \"reg_flush_invalidates\": %llu,\n", (unsigned long long) codegen_stats.reg_flush_invalidates);
+    fprintf(fp, "  \"mem_cold_deferred\": %llu,\n", (unsigned long long) codegen_stats.mem_cold_deferred);
+    fprintf(fp, "  \"mem_cold_eager\": %llu,\n", (unsigned long long) codegen_stats.mem_cold_eager);
+    fprintf(fp, "  \"exec_dyn_calls\": %llu,\n", (unsigned long long) codegen_stats.exec_dyn_calls);
+    fprintf(fp, "  \"exec_dyn_hits\": %llu,\n", (unsigned long long) codegen_stats.exec_dyn_hits);
+    fprintf(fp, "  \"exec_dyn_dev_interp\": %llu,\n", (unsigned long long) codegen_stats.exec_dyn_dev_interp);
+    fprintf(fp, "  \"c_dispatch_entries\": %llu,\n", (unsigned long long) codegen_stats.c_dispatch_entries);
+    fprintf(fp, "  \"c_dispatch_hits\": %llu,\n", (unsigned long long) codegen_stats.c_dispatch_hits);
+    fprintf(fp, "  \"c_dispatch_tree_hits\": %llu,\n", (unsigned long long) codegen_stats.c_dispatch_tree_hits);
+    fprintf(fp, "  \"c_dispatch_misses\": %llu,\n", (unsigned long long) codegen_stats.c_dispatch_misses);
+    fprintf(fp, "  \"c_dispatch_miss_event\": %llu,\n", (unsigned long long) codegen_stats.c_dispatch_miss_event);
+    fprintf(fp, "  \"c_dispatch_miss_state\": %llu,\n", (unsigned long long) codegen_stats.c_dispatch_miss_state);
+    fprintf(fp, "  \"c_dispatch_miss_tlb\": %llu,\n", (unsigned long long) codegen_stats.c_dispatch_miss_tlb);
+    fprintf(fp, "  \"c_dispatch_miss_dev_mem\": %llu,\n", (unsigned long long) codegen_stats.c_dispatch_miss_dev_mem);
+    fprintf(fp, "  \"jit_event_entries\": %llu,\n", (unsigned long long) codegen_stats.jit_event_entries);
+    fprintf(fp, "  \"jit_event_replenished\": %llu,\n", (unsigned long long) codegen_stats.jit_event_replenished);
+    fprintf(fp, "  \"jit_event_exited\": %llu,\n", (unsigned long long) codegen_stats.jit_event_exited);
+    fprintf(fp, "  \"interp_fallback_compiled\": %llu,\n", (unsigned long long) codegen_stats.interp_fallback_compiled);
+    fprintf(fp, "  \"slow_mem_loads\": %llu,\n", (unsigned long long) codegen_stats.slow_mem_loads);
+    fprintf(fp, "  \"slow_mem_stores\": %llu,\n", (unsigned long long) codegen_stats.slow_mem_stores);
+    fprintf(fp, "  \"interp_fallback_calls\": %llu,\n", (unsigned long long) codegen_stats.interp_fallback_calls);
+    fprintf(fp, "  \"fallbacks\": [");
+    int first = 1;
+    for (int i = 0; i < CODEGEN_STATS_FALLBACK_SLOTS; i++) {
+        if (codegen_stats.fallbacks[i].fn_addr && codegen_stats.fallbacks[i].count) {
+            fprintf(fp, "%s\n    {\"fn_addr\": \"0x%llx\", \"count\": %llu, \"sample_pc\": \"0x%08x\", \"sample_fetchdat\": \"0x%08x\"}",
+                    first ? "" : ",",
+                    (unsigned long long) codegen_stats.fallbacks[i].fn_addr,
+                    (unsigned long long) codegen_stats.fallbacks[i].count,
+                    codegen_stats.fallbacks[i].sample_pc,
+                    codegen_stats.fallbacks[i].sample_fetchdat);
+            first = 0;
+        }
+    }
+    fprintf(fp, "%s]\n}\n", first ? "" : "\n  ");
+    fclose(fp);
+    return 0;
 }
 
 void
 codegen_dump_close(void)
 {
+    if (stats_json_path[0]) {
+        codegen_stats_write_json(stats_json_path);
+        stats_json_path[0] = '\0';
+    }
+    if (stats_print_on_exit) {
+        codegen_stats_dump_report(stderr);
+        stats_print_on_exit = 0;
+    }
     if (dump_active && dump_fp) {
         /* Flush active blocks as VM exit records (reason = 0) */
         if (codeblock) {

@@ -109,6 +109,7 @@ invalidate_dead_uop(uop_t *uop)
     uop->src_reg_c = invalid_ir_reg;
     uop->dest_reg_a = invalid_ir_reg;
     uop->type = UOP_INVALID;
+    codegen_stats.uops_dse_killed++;
 }
 
 static int
@@ -182,6 +183,7 @@ codegen_ir_optimize_liveness(ir_data_t *ir)
 
         if ((uop->type & UOP_MASK) == (UOP_REBUILD_C & UOP_MASK)) {
             if (!cf_live) {
+                codegen_stats.uops_rebuild_c_elided++;
                 invalidate_dead_uop(uop);
                 continue;
             }
@@ -327,6 +329,7 @@ codegen_ir_peephole(ir_data_t *ir)
                 const_val[dreg]     = 0;
                 const_version[dreg] = uop->dest_reg_a.version;
                 const_valid[dreg]   = 1;
+                codegen_stats.uops_peephole_folded++;
                 continue;
             }
         }
@@ -471,6 +474,7 @@ codegen_ir_peephole(ir_data_t *ir)
                     uop->type      = (uop->type & ~UOP_MASK) | (imm_op & UOP_MASK) | UOP_TYPE_PARAMS_IMM;
                     uop->imm_data  = k;
                     uop_masked     = uop->type & UOP_MASK;
+                    codegen_stats.uops_peephole_folded++;
                 }
             }
 
@@ -487,9 +491,11 @@ codegen_ir_peephole(ir_data_t *ir)
                 /* Identity immediate -> UOP_MOV (eligible for zero-cost register rename) */
                 uop->type     = (uop->type & ~(UOP_MASK | UOP_TYPE_PARAMS_IMM)) | (UOP_MOV & UOP_MASK);
                 uop->imm_data = 0;
+                codegen_stats.uops_peephole_folded++;
             }
 
             if (folded) {
+                codegen_stats.uops_peephole_folded++;
                 peephole_release_src_reg(uop->src_reg_a);
                 if (uop->src_reg_b.reg != IREG_INVALID)
                     peephole_release_src_reg(uop->src_reg_b);
@@ -1130,8 +1136,10 @@ codegen_ir_verify_canonical(const ir_data_t *ir)
 void
 codegen_ir_compile(ir_data_t *ir, codeblock_t *block)
 {
+    codegen_stats.uops_initial += (uint64_t) ir->wr_pos;
     block->unroll_count = (uint8_t) codegen_unroll_count;
     codegen_ir_lower_subregs(ir);
+    codegen_stats.uops_post_lower += (uint64_t) ir->wr_pos;
 #ifndef RELEASE_BUILD
     codegen_ir_verify_canonical(ir);
 #endif
@@ -1141,6 +1149,9 @@ codegen_ir_compile(ir_data_t *ir, codeblock_t *block)
 
     if (codegen_unroll_count) {
         int unroll_end;
+
+        if (codegen_unroll_count > 1)
+            codegen_stats.unrolled_blocks++;
 
         codegen_set_loop_start(ir, codegen_unroll_first_instruction);
         unroll_end = ir->wr_pos;
@@ -1154,6 +1165,7 @@ codegen_ir_compile(ir_data_t *ir, codeblock_t *block)
             }
         }
     }
+    codegen_stats.uops_post_unroll += (uint64_t) ir->wr_pos;
 
     int dump_on = codegen_dump_is_active();
     if (dump_on) {
@@ -1178,6 +1190,10 @@ codegen_ir_compile(ir_data_t *ir, codeblock_t *block)
     codegen_ir_verify_canonical(ir);
 #endif
     codegen_ir_optimize_liveness(ir);
+    for (c = 0; c < ir->wr_pos; c++) {
+        if ((ir->uops[c].type & UOP_MASK) != UOP_INVALID)
+            codegen_stats.uops_post_peephole++;
+    }
     codegen_reg_process_dead_list(ir);
     codegen_dump_begin_block();
     block_write_data = codeblock_allocator_get_ptr(block->head_mem_block);
@@ -1216,6 +1232,10 @@ codegen_ir_compile(ir_data_t *ir, codeblock_t *block)
         if ((uop->type & UOP_MASK) == UOP_INVALID)
             continue;
 
+        codegen_stats.uops_active_final++;
+        if ((uop->type & UOP_MASK) == (UOP_CALL_INSTRUCTION_FUNC & UOP_MASK))
+            codegen_stats.interp_fallback_compiled++;
+
 #ifdef CODEGEN_BACKEND_HAS_MOV_IMM
         if ((uop->type & UOP_MASK) == (UOP_MOV_IMM & UOP_MASK) && reg_is_integer(uop->dest_reg_a) && !codegen_reg_is_loaded(uop->dest_reg_a) && reg_version[IREG_GET_REG(uop->dest_reg_a.reg)][uop->dest_reg_a.version].refcount <= 0) {
             /*Special case for UOP_MOV_IMM - if destination not already in host register
@@ -1223,6 +1243,7 @@ codegen_ir_compile(ir_data_t *ir, codeblock_t *block)
             if (dump_on)
                 dump_host_body_starts[c] = codegen_dump_get_pos(block_pos);
             codegen_reg_write_imm(block, uop->dest_reg_a, uop->imm_data);
+            codegen_stats.uops_mov_imm_direct++;
             if (dump_on)
                 dump_host_ends[c] = codegen_dump_get_pos(block_pos);
         } else
@@ -1233,6 +1254,7 @@ codegen_ir_compile(ir_data_t *ir, codeblock_t *block)
             codegen_reg_alloc_register(invalid_ir_reg, uop->src_reg_a, invalid_ir_reg, invalid_ir_reg);
             uop->src_reg_a_real = codegen_reg_alloc_read_reg(block, uop->src_reg_a, NULL);
             codegen_reg_rename(block, uop->src_reg_a, uop->dest_reg_a);
+            codegen_stats.uops_mov_renamed++;
             if (uop->type & UOP_TYPE_ORDER_BARRIER)
                 codegen_reg_flush(ir, block);
             if (dump_on) {
@@ -1255,6 +1277,7 @@ codegen_ir_compile(ir_data_t *ir, codeblock_t *block)
             }
 
             if ((uop->type & UOP_MASK) == (UOP_REBUILD_C & UOP_MASK)) {
+                codegen_stats.uops_rebuild_c_emitted++;
 #if defined __amd64__ || defined _M_X64
                 codegen_reg_flush_flags(block);
 #else
@@ -1324,6 +1347,7 @@ codegen_ir_compile(ir_data_t *ir, codeblock_t *block)
 
     uint16_t epilogue_pos_off = codegen_dump_get_pos(block_pos);
     codegen_backend_epilogue(block);
+    codegen_stats.host_bytes_emitted += (uint64_t) block_pos;
     codegen_dump_record_chunk(block_write_data, (uint32_t) block_pos);
 
     if (dump_on) {

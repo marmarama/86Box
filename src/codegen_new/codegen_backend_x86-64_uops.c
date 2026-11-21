@@ -415,7 +415,7 @@ codegen_CALL_INSTRUCTION_FUNC(codeblock_t *block, uop_t *uop)
 {
     int cycles_disp = (int) offsetof(cpu_state_t, _cycles) - 128;
     host_x86_MOV32_BASE_OFFSET_REG(block, REG_RBP, cycles_disp, REG_R14);
-    if (codegen_profile_active) {
+    if (codegen_profile_active || codegen_stats_active) {
 #    if _WIN64
         host_x86_MOV32_REG_IMM(block, REG_ECX, uop->imm_data);
         host_x86_MOV64_REG_IMM(block, REG_RDX, (uint64_t) (uintptr_t) uop->p);
@@ -423,7 +423,8 @@ codegen_CALL_INSTRUCTION_FUNC(codeblock_t *block, uop_t *uop)
         host_x86_MOV32_REG_IMM(block, REG_EDI, uop->imm_data);
         host_x86_MOV64_REG_IMM(block, REG_RSI, (uint64_t) (uintptr_t) uop->p);
 #    endif
-        host_x86_CALL(block, (void *) codegen_profile_call_instruction_func);
+        host_x86_CALL(block, codegen_profile_active ? (void *) codegen_profile_call_instruction_func
+                                                    : (void *) codegen_stats_call_instruction_func);
     } else {
 #    if _WIN64
         host_x86_MOV32_REG_IMM(block, REG_ECX, uop->imm_data);

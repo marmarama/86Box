@@ -392,7 +392,8 @@ extern void codegen_check_seg_read(codeblock_t *block, struct ir_data_t *ir, x86
 extern void codegen_check_seg_write(codeblock_t *block, struct ir_data_t *ir, x86seg *seg);
 extern void codegen_check_regs(void);
 
-extern int codegen_purge_purgable_list(void);
+extern int  codegen_purge_purgable_list(void);
+extern uint32_t codegen_active_links;
 /*Delete a random code block to free memory. This is obviously quite expensive, and
   will only be called when the allocator is out of memory*/
 extern void codegen_delete_random_block(int required_mem_block);

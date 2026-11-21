@@ -6,6 +6,7 @@
 
 #include "codegen.h"
 #include "codegen_backend.h"
+#include "codegen_dump.h"
 #include "codegen_ir_defs.h"
 #include "codegen_reg.h"
 
@@ -406,6 +407,7 @@ codegen_reg_load(host_reg_set_t *reg_set, codeblock_t *block, int c, ir_reg_t ir
     }
 
     reg_set->regs[c] = ir_reg;
+    codegen_stats.reg_reloads++;
 }
 
 static void
@@ -422,6 +424,7 @@ codegen_reg_writeback(host_reg_set_t *reg_set, codeblock_t *block, int c, int in
             reg_set->last_used[c] = 0;
         }
         reg_set->dirty[c] = 0;
+        codegen_stats.reg_writebacks_skipped_dead++;
         return;
     }
 
@@ -531,6 +534,7 @@ codegen_reg_writeback(host_reg_set_t *reg_set, codeblock_t *block, int c, int in
         reg_set->last_used[c] = 0;
     }
     reg_set->dirty[c] = 0;
+    codegen_stats.reg_writebacks++;
 }
 
 #ifdef CODEGEN_BACKEND_HAS_MOV_IMM
@@ -707,6 +711,9 @@ codegen_reg_alloc_victim(host_reg_set_t *reg_set, codeblock_t *block, ir_reg_t i
     if (best_c == -1)
         fatal("%s - out of registers\n", caller);
 
+    if (!ir_reg_is_invalid(reg_set->regs[best_c]))
+        codegen_stats.reg_victim_evicts++;
+
     /* Flush and invalidate any other copy of this IR register. */
     for (int i = 0; i < reg_set->nr_regs; i++) {
         if (i != best_c && !ir_reg_is_invalid(reg_set->regs[i]) && IREG_GET_REG(reg_set->regs[i].reg) == IREG_GET_REG(ir_reg.reg)) {
@@ -719,8 +726,10 @@ codegen_reg_alloc_victim(host_reg_set_t *reg_set, codeblock_t *block, ir_reg_t i
             }
         }
     }
-    if (reg_set->dirty[best_c])
+    if (reg_set->dirty[best_c]) {
+        codegen_stats.reg_victim_dirty_spills++;
         codegen_reg_writeback(reg_set, block, best_c, 1);
+    }
 
     return best_c;
 }
@@ -902,6 +911,7 @@ codegen_reg_flush_set(host_reg_set_t *reg_set, codeblock_t *block)
 void
 codegen_reg_flush(UNUSED(ir_data_t *ir), codeblock_t *block)
 {
+    codegen_stats.reg_flushes++;
     codegen_reg_flush_set(&host_reg_set, block);
     codegen_reg_flush_set(&host_fp_reg_set, block);
 }
@@ -943,13 +953,17 @@ codegen_reg_flush_set_mem_cold(host_reg_set_t *reg_set, codeblock_t *block, int 
                 reg_set->dirty[c] = 0;
             } else if (ireg_data[ir_reg].is_volatile || (uintptr_t) ireg_data[ir_reg].p < 256) {
                 /* Stack temporaries stay live in non-volatile GPR/XMMs across the slowpath. */
-                if (reg_set->reg_list[c].flags & HOST_REG_FLAG_VOLATILE)
+                if (reg_set->reg_list[c].flags & HOST_REG_FLAG_VOLATILE) {
+                    codegen_stats.mem_cold_eager++;
                     codegen_reg_writeback(reg_set, block, c, 0);
+                }
             } else if ((reg_set->reg_list[c].flags & HOST_REG_FLAG_VOLATILE) ||
                        ir_reg == dest_ir_reg ||
                        ir_reg == IREG_exit_request) {
+                codegen_stats.mem_cold_eager++;
                 codegen_reg_writeback(reg_set, block, c, 0);
             } else {
+                codegen_stats.mem_cold_deferred++;
                 switch (ireg_data[ir_reg].native_size) {
                     case REG_BYTE:
                         codegen_mem_cold_flush_add(ireg_data[ir_reg].p, COLD_FLUSH_GPR8, host_reg, 0);
@@ -1023,6 +1037,7 @@ codegen_reg_flush_invalidate(UNUSED(ir_data_t *ir), codeblock_t *block)
     host_reg_set_t *reg_set;
     int             c;
 
+    codegen_stats.reg_flush_invalidates++;
     reg_set = &host_reg_set;
     for (c = 0; c < reg_set->nr_regs; c++) {
         if (!ir_reg_is_invalid(reg_set->regs[c]) && reg_set->dirty[c]) {
@@ -1058,6 +1073,7 @@ codegen_reg_process_dead_list(ir_data_t *ir)
         /*Barrier uOPs and required registers should be preserved*/
         if (!(uop->type & (UOP_TYPE_BARRIER | UOP_TYPE_ORDER_BARRIER)) && !(regv->flags & REG_FLAGS_REQUIRED)) {
             uop->type = UOP_INVALID;
+            codegen_stats.uops_reg_dead_killed++;
             /*Adjust refcounts on source registers. If these drop to
               zero then those registers can be considered for removal*/
             if (uop->src_reg_a.reg != IREG_INVALID) {
