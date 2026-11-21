@@ -14,10 +14,13 @@ import json
 import os
 from pathlib import Path
 import re
+import resource
 import shutil
 import signal
+import socket
 import subprocess
 import sys
+import tempfile
 import time
 from typing import Any, Dict, List, Optional
 
@@ -128,6 +131,7 @@ def parse_serial_log(log_path: Path, vm_dir: Optional[Path] = None, min_quake_of
         gametics = int(doom_match.group(1))
         realtics = int(doom_match.group(2))
         fps = (gametics * 35.0) / realtics if realtics > 0 else 0.0
+        results["doom_gametics"] = gametics
         results["doom_fps"] = round(fps, 2)
         results["doom_realtics"] = realtics
     else:
@@ -135,6 +139,7 @@ def parse_serial_log(log_path: Path, vm_dir: Optional[Path] = None, min_quake_of
         if realtics_match:
             realtics = int(realtics_match.group(1))
             fps = (2134 * 35.0) / realtics if realtics > 0 else 0.0
+            results["doom_gametics"] = 2134
             results["doom_fps"] = round(fps, 2)
             results["doom_realtics"] = realtics
 
@@ -160,26 +165,70 @@ def parse_serial_log(log_path: Path, vm_dir: Optional[Path] = None, min_quake_of
 def parse_perf_stat(output: str) -> Dict[str, float]:
     """Parse hardware counter metrics from perf stat stderr output."""
     metrics: Dict[str, float] = {}
-    for line in output.splitlines():
-        line = line.strip()
-        # Look for "123,456,789 instructions"
-        if "instructions" in line:
-            m = re.match(r"([0-9,]+)\s+instructions", line)
+    patterns = {
+        "instructions": r"^([0-9,]+)\s+instructions(?:\s|$|:)",
+        "cycles": r"^([0-9,]+)\s+cycles(?:\s|$|:)",
+        "l1_icache_misses": r"^([0-9,]+)\s+L1-icache-load-misses",
+        "l1_dcache_misses": r"^([0-9,]+)\s+L1-dcache-load-misses",
+        "branch_misses": r"^([0-9,]+)\s+branch-misses",
+        "itlb_misses": r"^([0-9,]+)\s+iTLB-load-misses",
+    }
+    for raw_line in output.splitlines():
+        line = raw_line.strip()
+        if not line or "<not" in line:
+            continue
+        for key, pat in patterns.items():
+            m = re.match(pat, line)
             if m:
-                metrics["instructions"] = float(m.group(1).replace(",", ""))
-        elif "cycles" in line and "frequency" not in line:
-            m = re.match(r"([0-9,]+)\s+cycles", line)
-            if m:
-                metrics["cycles"] = float(m.group(1).replace(",", ""))
-        elif "L1-dcache-load-misses" in line:
-            m = re.match(r"([0-9,]+)\s+L1-dcache-load-misses", line)
-            if m:
-                metrics["l1_dcache_misses"] = float(m.group(1).replace(",", ""))
-        elif "branch-misses" in line:
-            m = re.match(r"([0-9,]+)\s+branch-misses", line)
-            if m:
-                metrics["branch_misses"] = float(m.group(1).replace(",", ""))
+                metrics[key] = float(m.group(1).replace(",", ""))
+                break
+    if metrics.get("instructions") and metrics.get("cycles"):
+        metrics["ipc"] = round(metrics["instructions"] / metrics["cycles"], 3)
     return metrics
+
+
+def _ipc_call(sock_path: Path, method: str, params: Optional[Dict[str, Any]] = None, timeout: float = 3.0) -> Optional[Dict[str, Any]]:
+    """Send a single JSON-RPC request to an 86Box Unix IPC socket."""
+    if not sock_path.exists():
+        return None
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(timeout)
+            s.connect(str(sock_path))
+            payload = {"jsonrpc": "2.0", "id": 1, "method": method}
+            if params is not None:
+                payload["params"] = params
+            s.sendall((json.dumps(payload) + "\n").encode("utf-8"))
+            buf = bytearray()
+            while True:
+                chunk = s.recv(4096)
+                if not chunk:
+                    break
+                buf.extend(chunk)
+                if b"\n" in buf:
+                    break
+        if not buf:
+            return None
+        resp = json.loads(bytes(buf).split(b"\n", 1)[0].decode("utf-8"))
+        return resp.get("result")
+    except Exception:
+        return None
+
+
+def _finish_vm_process(proc: subprocess.Popen, ipc_sock: Optional[Path], wait_self_exit: float = 2.0) -> None:
+    """Wait briefly for clean guest shutdown; otherwise quit cleanly via IPC stop so atexit flushes stats."""
+    deadline = time.monotonic() + wait_self_exit
+    while proc.poll() is None and time.monotonic() < deadline:
+        time.sleep(0.1)
+    if proc.poll() is not None:
+        return
+    if ipc_sock and ipc_sock.exists():
+        _ipc_call(ipc_sock, "stop")
+        deadline = time.monotonic() + 3.0
+        while proc.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.1)
+    if proc.poll() is None:
+        proc.terminate()
 
 
 def capture_screenshot(out_path: Path) -> bool:
@@ -284,6 +333,8 @@ def run_instance(
     timeout: float = 180.0,
     roms_dir: Optional[Path] = None,
     use_perf: bool = False,
+    perf_record_path: Optional[Path] = None,
+    use_stats: bool = False,
     headless: bool = True,
     break_before: Optional[List[str]] = None,
     break_after: Optional[List[str]] = None,
@@ -302,12 +353,43 @@ def run_instance(
         env["QT_QPA_PLATFORM"] = "offscreen"
         env["ALSOFT_DRIVERS"] = "null"
 
+    stats_json_file: Optional[Path] = None
+    ipc_sock_path: Optional[Path] = None
+    if use_stats:
+        stats_json_file = Path(tempfile.gettempdir()) / f"86box-bench-stats-{os.getpid()}.json"
+        ipc_sock_path = Path(tempfile.gettempdir()) / f"86box-bench-ipc-{os.getpid()}.sock"
+        for p in (stats_json_file, ipc_sock_path):
+            if p.exists():
+                p.unlink()
+        env["BOX86_STATS_JSON"] = str(stats_json_file)
+        env["BOX86_IPC_SOCKET"] = str(ipc_sock_path)
+
+    if perf_record_path:
+        env["BOX86_PERF_MAP"] = "1"
+
     cmd: List[str] = []
-    if use_perf:
+    if perf_record_path:
         cmd.extend([
-            "perf", "stat",
-            "-e", "instructions,cycles,L1-dcache-load-misses,branch-misses"
+            "perf", "record",
+            "-g", "-k", "1", "-F", "999",
+            "-o", str(perf_record_path),
+            "--",
         ])
+    elif use_perf:
+        # Check whether hardware PMU events are permitted (perf_event_paranoid <= 2).
+        probe = subprocess.run(
+            ["perf", "stat", "-e", "instructions,cycles", "true"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        if probe.returncode == 0:
+            cmd.extend([
+                "perf", "stat",
+                "-e", "instructions,cycles,L1-icache-load-misses,L1-dcache-load-misses,branch-misses,iTLB-load-misses",
+            ])
+        else:
+            print(f"  {COLOR_YELLOW}Warning: 'perf stat' hardware PMU events blocked by host kernel (perf_event_paranoid); running with rusage/wall-clock + dynarec_stats only.{COLOR_RESET}")
+            use_perf = False
 
     cmd.append(str(emulator_bin))
     cmd.extend(["-P", str(vm_dir)])
@@ -320,6 +402,7 @@ def run_instance(
     cmd.extend(["-L", str(log_path)])
 
     print(f"  {COLOR_CYAN}Running:{COLOR_RESET} {' '.join(cmd)}")
+    ru_before = resource.getrusage(resource.RUSAGE_CHILDREN)
     start_time = time.monotonic()
 
     proc = subprocess.Popen(
@@ -336,33 +419,36 @@ def run_instance(
 
     started_tests = set()
     finished_tests = set()
+    test_starts: Dict[str, float] = {}
+    test_host_seconds: Dict[str, float] = {}
     current_test: Optional[str] = None
     current_test_start: Optional[float] = None
     completed = False
     quake_log_start_len = get_quake_log_len(vm_dir)
+    dynarec_stats: Dict[str, Any] = {}
 
     processed_lines = 0
     should_terminate = False
+
+    def _capture_ipc_stats() -> None:
+        nonlocal dynarec_stats
+        if ipc_sock_path and ipc_sock_path.exists():
+            res = _ipc_call(ipc_sock_path, "dynarec_get_stats")
+            if res and isinstance(res.get("stats"), dict):
+                dynarec_stats = res["stats"]
 
     try:
         while proc.poll() is None:
             now = time.monotonic()
             if now - start_time > timeout:
                 print(f"  {COLOR_RED}Timeout reached ({timeout}s)! Terminating...{COLOR_RESET}")
-                proc.terminate()
+                _capture_ipc_stats()
+                _finish_vm_process(proc, ipc_sock_path, wait_self_exit=0.1)
                 break
 
             # Poll results file for test lifecycle and completion
             if results_file.exists():
                 text = results_file.read_text(encoding="latin1", errors="replace")
-
-                # Check completion marker
-                if COMPLETION_MARKER in text:
-                    completed = True
-                    time.sleep(1.5)
-                    if proc.poll() is None:
-                        proc.terminate()
-                    break
 
                 all_lines = text.splitlines()
                 new_lines = all_lines[processed_lines:]
@@ -380,7 +466,8 @@ def run_instance(
                             print(f"\n  {COLOR_RED}{COLOR_BOLD}[REBOOT / TRIPLE FAULT DETECTED]{COLOR_RESET} Test '{tname}' re-executed after completion!")
                             cont = handle_breakpoint(proc, "reboot_detected", tname, results_file, interactive, screenshot_dir)
                             if not cont:
-                                proc.terminate()
+                                _capture_ipc_stats()
+                                _finish_vm_process(proc, ipc_sock_path, wait_self_exit=0.1)
                                 should_terminate = True
                                 break
 
@@ -388,16 +475,20 @@ def run_instance(
                             started_tests.add(tname)
                             current_test = tname
                             current_test_start = now
+                            test_starts[tname] = now
                             print(f"  [{COLOR_CYAN}START{COLOR_RESET}] {tname.upper()}")
                             if tname == "quake":
                                 quake_log_start_len = get_quake_log_len(vm_dir)
                             if tname in break_before_set:
                                 cont = handle_breakpoint(proc, "before", tname, results_file, interactive, screenshot_dir)
                                 if not cont:
-                                    proc.terminate()
+                                    _capture_ipc_stats()
+                                    _finish_vm_process(proc, ipc_sock_path, wait_self_exit=0.1)
                                     should_terminate = True
                                     break
-                                current_test_start = time.monotonic()
+                                resume_t = time.monotonic()
+                                current_test_start = resume_t
+                                test_starts[tname] = resume_t
 
                     # Match [FINISH] <test>
                     finish_match = re.search(r"\[FINISH\]\s+([A-Za-z0-9_]+)", line, re.IGNORECASE)
@@ -406,7 +497,12 @@ def run_instance(
                         tname = "doom" if "doom" in raw_name else ("quake" if "quake" in raw_name else ("pcpbench" if "pcp" in raw_name else ("dhrystone" if "dhry" in raw_name else raw_name)))
                         if tname not in finished_tests:
                             finished_tests.add(tname)
-                            print(f"  [{COLOR_GREEN}FINISH{COLOR_RESET}] {tname.upper()}")
+                            if tname in test_starts:
+                                dur = round(now - test_starts[tname], 3)
+                                test_host_seconds[tname] = dur
+                                print(f"  [{COLOR_GREEN}FINISH{COLOR_RESET}] {tname.upper()} ({dur:.2f}s host)")
+                            else:
+                                print(f"  [{COLOR_GREEN}FINISH{COLOR_RESET}] {tname.upper()}")
                             if current_test == tname:
                                 current_test = None
                                 current_test_start = None
@@ -414,32 +510,42 @@ def run_instance(
                             if stop_after_target and tname == stop_after_target:
                                 print(f"\n  {COLOR_GREEN}{COLOR_BOLD}[STOP-AFTER HIT]{COLOR_RESET} Finished target test '{tname}'. Stopping run.")
                                 completed = True
-                                time.sleep(1.0)
-                                proc.terminate()
+                                _capture_ipc_stats()
+                                _finish_vm_process(proc, ipc_sock_path, wait_self_exit=1.5)
                                 should_terminate = True
                                 break
 
                             if tname in break_after_set:
                                 cont = handle_breakpoint(proc, "after", tname, results_file, interactive, screenshot_dir)
                                 if not cont:
-                                    proc.terminate()
+                                    _capture_ipc_stats()
+                                    _finish_vm_process(proc, ipc_sock_path, wait_self_exit=0.1)
                                     should_terminate = True
                                     break
 
                 if should_terminate:
                     break
 
+                # Check completion marker after processing new lines in this poll batch
+                if COMPLETION_MARKER in text:
+                    completed = True
+                    _capture_ipc_stats()
+                    _finish_vm_process(proc, ipc_sock_path, wait_self_exit=2.5)
+                    break
+
             # Quake special handling: poll QCONSOLE.LOG since Quake loops demos without exiting
             if current_test == "quake":
                 q_res = check_quake_log(vm_dir, min_offset=quake_log_start_len)
                 if q_res:
+                    if "quake" in test_starts:
+                        test_host_seconds["quake"] = round(now - test_starts["quake"], 3)
                     print(f"\n  {COLOR_GREEN}{COLOR_BOLD}[QUAKE TIMEDEMO COMPLETED]{COLOR_RESET} {q_res['quake_frames']} frames in {q_res['quake_seconds']}s = {COLOR_CYAN}{COLOR_BOLD}{q_res['quake_fps']} FPS{COLOR_RESET}")
                     finished_tests.add("quake")
                     current_test = None
                     current_test_start = None
                     completed = True
-                    time.sleep(1.0)
-                    proc.terminate()
+                    _capture_ipc_stats()
+                    _finish_vm_process(proc, ipc_sock_path, wait_self_exit=1.0)
                     break
 
             # Hang detection: check per-test timeout
@@ -448,12 +554,13 @@ def run_instance(
                     print(f"\n  {COLOR_RED}{COLOR_BOLD}[PER-TEST TIMEOUT]{COLOR_RESET} Test '{current_test}' exceeded {per_test_timeout}s without completing!")
                     cont = handle_breakpoint(proc, f"timeout ({per_test_timeout}s)", current_test, results_file, interactive, screenshot_dir)
                     if not cont or not interactive:
-                        proc.terminate()
+                        _capture_ipc_stats()
+                        _finish_vm_process(proc, ipc_sock_path, wait_self_exit=0.1)
                         break
                     else:
                         current_test_start = time.monotonic()
 
-            time.sleep(0.5)
+            time.sleep(0.1)
 
         try:
             stdout, stderr = proc.communicate(timeout=2)
@@ -466,15 +573,46 @@ def run_instance(
         print(f"  {COLOR_RED}Error during execution: {e}{COLOR_RESET}")
 
     wall_clock = time.monotonic() - start_time
+    ru_after = resource.getrusage(resource.RUSAGE_CHILDREN)
+    host_user_s = round(max(0.0, ru_after.ru_utime - ru_before.ru_utime), 3)
+    host_sys_s = round(max(0.0, ru_after.ru_stime - ru_before.ru_stime), 3)
+
+    if proc.returncode and not completed and stderr:
+        tail = "\n".join(stderr.strip().splitlines()[-10:])
+        print(f"  {COLOR_RED}Emulator exited with code {proc.returncode}. Last stderr:{COLOR_RESET}\n{tail}")
+
+    if stats_json_file and stats_json_file.exists():
+        try:
+            dynarec_stats = json.loads(stats_json_file.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    for tmp_p in (stats_json_file, ipc_sock_path):
+        if tmp_p and tmp_p.exists():
+            try:
+                tmp_p.unlink()
+            except Exception:
+                pass
 
     perf_data = parse_perf_stat(stderr) if use_perf else {}
     guest_results = parse_serial_log(results_file, vm_dir, min_quake_offset=quake_log_start_len)
 
+    host_metrics: Dict[str, Any] = {f"{k}_host_s": v for k, v in test_host_seconds.items()}
+    host_metrics["host_user_s"] = host_user_s
+    host_metrics["host_sys_s"] = host_sys_s
+    if test_host_seconds.get("doom", 0) > 0:
+        gametics = guest_results.get("doom_gametics", 2134)
+        host_metrics["doom_host_fps"] = round(gametics / test_host_seconds["doom"], 2)
+    if test_host_seconds.get("quake", 0) > 0 and guest_results.get("quake_frames"):
+        host_metrics["quake_host_fps"] = round(guest_results["quake_frames"] / test_host_seconds["quake"], 2)
+
     return {
-        "wall_clock_seconds": round(wall_clock, 2),
+        "wall_clock_seconds": round(wall_clock, 3),
         "return_code": proc.returncode,
         "guest_results": guest_results,
+        "host_metrics": host_metrics,
         "perf_data": perf_data,
+        "dynarec_stats": dynarec_stats,
+        "perf_record_path": str(perf_record_path) if perf_record_path else None,
         "completed": completed or guest_results.get("completed", False),
     }
 
@@ -504,64 +642,155 @@ def inject_guest_files(disk_image: Path, script_dir: Path) -> bool:
         return False
 
 
-def print_comparison_table(old_res: Dict[str, Any], new_res: Dict[str, Any]):
-    """Print a clean comparison report between the two runs."""
-    old_g = old_res.get("guest_results", {})
-    new_g = new_res.get("guest_results", {})
-    old_p = old_res.get("perf_data", {})
-    new_p = new_res.get("perf_data", {})
+def _print_row(metric: str, old_v: float, new_v: float, fmt: str = ".2f", higher_is_better: bool = True):
+    s_old = format(old_v, fmt) if old_v is not None else "-"
+    s_new = format(new_v, fmt) if new_v is not None else "-"
+    delta = format_delta(old_v or 0.0, new_v or 0.0, higher_is_better)
+    print(f"{metric:<34} | {s_old:<15} | {s_new:<15} | {delta:<10}")
+
+
+def print_single_summary(label: str, res: Dict[str, Any]):
+    """Print detailed host, perf, and zero-perturbation dynarec summary for a single run."""
+    g = res.get("guest_results", {})
+    h = res.get("host_metrics", {})
+    p = res.get("perf_data", {})
+    s = res.get("dynarec_stats", {})
 
     print("\n" + "=" * 80)
-    print(f"{COLOR_BOLD}86Box Dynarec Full-System Benchmark Comparison{COLOR_RESET}")
+    print(f"{COLOR_BOLD}86Box Benchmark Telemetry Summary ({label}){COLOR_RESET}")
     print("=" * 80)
-    print(f"{'Metric':<30} | {'Old Dynarec':<15} | {'New Dynarec':<15} | {'Delta':<10}")
-    print("-" * 80)
+    print(f"  Total Wall-Clock : {res.get('wall_clock_seconds', 0):.3f}s | Guest Scores: {g}")
+    if h:
+        parts = [f"{k}={v}" for k, v in sorted(h.items())]
+        print(f"  Host Splits/Rate : {', '.join(parts)}")
+    if p:
+        p_parts = []
+        for k in ("instructions", "cycles", "ipc", "l1_icache_misses", "l1_dcache_misses", "branch_misses", "itlb_misses"):
+            if k in p:
+                val = p[k]
+                p_parts.append(f"{k}={val:.3f}" if k == "ipc" else f"{k}={int(val):,}")
+        print(f"  Perf Counters    : {' | '.join(p_parts)}")
+    if s:
+        comp = max(1, s.get("compiles_total", 0))
+        gins = max(1, s.get("guest_insns_compiled", 0))
+        rb_el = s.get("uops_rebuild_c_elided", 0)
+        rb_tot = rb_el + s.get("uops_rebuild_c_emitted", 0)
+        print(
+            f"  Cache & Churn    : compiles={s.get('compiles_total', 0)} "
+            f"(fresh={s.get('compiles_fresh', 0)}, smc={s.get('compiles_smc_dirty', 0)}, "
+            f"page_inv={s.get('invalidates_smc_page', 0)}, byte_inv={s.get('invalidates_smc_byte', 0)}, "
+            f"evict={s.get('evictions_random', 0)+s.get('evictions_overflow', 0)})"
+        )
+        print(
+            f"  Compiler Quality : uops/blk={s.get('uops_initial', 0)/comp:.1f}->{s.get('uops_active_final', 0)/comp:.1f} | "
+            f"peephole={s.get('uops_peephole_folded', 0):,} dse={s.get('uops_dse_killed', 0):,} "
+            f"reg_dead={s.get('uops_reg_dead_killed', 0):,} rebuild_c_elide={rb_el}/{rb_tot} "
+            f"({(100.0*rb_el/rb_tot) if rb_tot else 0.0:.1f}%) host_B/insn={s.get('host_bytes_emitted', 0)/gins:.2f}"
+        )
+        print(
+            f"  RegAlloc/Cold    : reloads={s.get('reg_reloads', 0):,} wb={s.get('reg_writebacks', 0):,} "
+            f"victim_spills={s.get('reg_victim_dirty_spills', 0):,} "
+            f"mem_cold={s.get('mem_cold_deferred', 0):,} (eager={s.get('mem_cold_eager', 0):,})"
+        )
+        print(
+            f"  Dispatch/Fallbks : stub_misses={s.get('c_dispatch_entries', 0):,} "
+            f"(hits={s.get('c_dispatch_hits', 0):,} miss={s.get('c_dispatch_misses', 0):,}) | "
+            f"jit_ev={s.get('jit_event_entries', 0):,} slow_mem={s.get('slow_mem_loads', 0)+s.get('slow_mem_stores', 0):,} "
+            f"interp_calls={s.get('interp_fallback_calls', 0):,}"
+        )
+    if res.get("perf_record_path"):
+        print(f"  Perf Sample Data : {res['perf_record_path']} (analyze with: perf report -i {res['perf_record_path']})")
+    print("=" * 80 + "\n")
+
+
+def print_comparison_table(old_res: Dict[str, Any], new_res: Dict[str, Any], old_label: str = "Baseline (A)", new_label: str = "Candidate (B)"):
+    """Print a clean comparison report across guest scores, host timings, perf counters, and dynarec stats."""
+    old_g = old_res.get("guest_results", {})
+    new_g = new_res.get("guest_results", {})
+    old_h = old_res.get("host_metrics", {})
+    new_h = new_res.get("host_metrics", {})
+    old_p = old_res.get("perf_data", {})
+    new_p = new_res.get("perf_data", {})
+    old_s = old_res.get("dynarec_stats", {})
+    new_s = new_res.get("dynarec_stats", {})
+
+    print("\n" + "=" * 84)
+    print(f"{COLOR_BOLD}86Box Dynarec Full-System Benchmark Comparison{COLOR_RESET}")
+    print("=" * 84)
+    print(f"{'Metric':<34} | {old_label[:15]:<15} | {new_label[:15]:<15} | {'Delta':<10}")
+    print("-" * 84)
 
     # 1. Guest Metrics
     if "quake_fps" in old_g or "quake_fps" in new_g:
-        q_old = old_g.get("quake_fps", 0.0)
-        q_new = new_g.get("quake_fps", 0.0)
-        print(f"{'Quake 1 (demo1) FPS':<30} | {q_old:<15.2f} | {q_new:<15.2f} | {format_delta(q_old, q_new, True)}")
-
+        _print_row("Quake 1 (demo1) Guest FPS", old_g.get("quake_fps", 0.0), new_g.get("quake_fps", 0.0), ".2f", True)
     if "doom_fps" in old_g or "doom_fps" in new_g:
-        d_old = old_g.get("doom_fps", 0.0)
-        d_new = new_g.get("doom_fps", 0.0)
-        print(f"{'Doom (demo3) FPS':<30} | {d_old:<15.2f} | {d_new:<15.2f} | {format_delta(d_old, d_new, True)}")
-
+        _print_row("Doom (demo3) Guest FPS", old_g.get("doom_fps", 0.0), new_g.get("doom_fps", 0.0), ".2f", True)
     if "pcpbench_fps" in old_g or "pcpbench_fps" in new_g:
-        p_old = old_g.get("pcpbench_fps", 0.0)
-        p_new = new_g.get("pcpbench_fps", 0.0)
-        print(f"{'PCPBench (vga) FPS':<30} | {p_old:<15.2f} | {p_new:<15.2f} | {format_delta(p_old, p_new, True)}")
-
+        _print_row("PCPBench (vga) Guest FPS", old_g.get("pcpbench_fps", 0.0), new_g.get("pcpbench_fps", 0.0), ".2f", True)
     if "dhrystones_per_sec" in old_g or "dhrystones_per_sec" in new_g:
-        dh_old = old_g.get("dhrystones_per_sec", 0.0)
-        dh_new = new_g.get("dhrystones_per_sec", 0.0)
-        print(f"{'Dhrystone Ops/sec':<30} | {dh_old:<15.0f} | {dh_new:<15.0f} | {format_delta(dh_old, dh_new, True)}")
+        _print_row("Dhrystone Guest Ops/sec", old_g.get("dhrystones_per_sec", 0.0), new_g.get("dhrystones_per_sec", 0.0), ".0f", True)
 
-    print("-" * 80)
+    print("-" * 84)
 
-    # 2. Host Wall Clock
-    t_old = old_res.get("wall_clock_seconds", 0.0)
-    t_new = new_res.get("wall_clock_seconds", 0.0)
-    print(f"{'Host Wall-Clock Time (s)':<30} | {t_old:<15.2f} | {t_new:<15.2f} | {format_delta(t_old, t_new, False)}")
+    # 2. Host Wall Clock Splits & Throughput
+    _print_row("Total Host Wall-Clock (s)", old_res.get("wall_clock_seconds", 0.0), new_res.get("wall_clock_seconds", 0.0), ".2f", False)
+    for key, title, hb in [
+        ("doom_host_s", "Doom Host Wall-Clock (s)", False),
+        ("doom_host_fps", "Doom Host Real FPS", True),
+        ("pcpbench_host_s", "PCPBench Host Wall-Clock (s)", False),
+        ("dhrystone_host_s", "Dhrystone Host Wall-Clock (s)", False),
+        ("quake_host_s", "Quake Host Wall-Clock (s)", False),
+        ("quake_host_fps", "Quake Host Real FPS", True),
+    ]:
+        if key in old_h or key in new_h:
+            _print_row(title, old_h.get(key, 0.0), new_h.get(key, 0.0), ".2f", hb)
 
     # 3. Host Perf Stats (if available)
-    if "instructions" in old_p or "instructions" in new_p:
-        i_old = old_p.get("instructions", 0.0)
-        i_new = new_p.get("instructions", 0.0)
-        print(f"{'Host Instructions Retired':<30} | {i_old:<15.2e} | {i_new:<15.2e} | {format_delta(i_old, i_new, False)}")
+    if old_p or new_p:
+        print("-" * 84)
+        for key, title, fmt, hb in [
+            ("instructions", "Host Instructions Retired", ".3e", False),
+            ("cycles", "Host CPU Cycles", ".3e", False),
+            ("ipc", "Host IPC (Insn / Cycle)", ".3f", True),
+            ("l1_icache_misses", "Host L1-I Cache Misses", ".3e", False),
+            ("l1_dcache_misses", "Host L1-D Cache Misses", ".3e", False),
+            ("branch_misses", "Host Branch Misses", ".3e", False),
+            ("itlb_misses", "Host iTLB Load Misses", ".3e", False),
+        ]:
+            if key in old_p or key in new_p:
+                _print_row(title, old_p.get(key, 0.0), new_p.get(key, 0.0), fmt, hb)
 
-    if "cycles" in old_p or "cycles" in new_p:
-        c_old = old_p.get("cycles", 0.0)
-        c_new = new_p.get("cycles", 0.0)
-        print(f"{'Host CPU Cycles':<30} | {c_old:<15.2e} | {c_new:<15.2e} | {format_delta(c_old, c_new, False)}")
+    # 4. Dynarec Internal Telemetry (if available)
+    if old_s or new_s:
+        print("-" * 84)
+        stat_rows = [
+            ("compiles_total", "Dynarec Compiles Total", ",d", False),
+            ("compiles_smc_dirty", "Dynarec SMC Recompiles", ",d", False),
+            ("invalidates_smc_page", "SMC Page Invalidations", ",d", False),
+            ("host_bytes_emitted", "Host Code Emitted (Bytes)", ",d", False),
+            ("uops_active_final", "Final IR uOps Compiled", ",d", False),
+            ("reg_reloads", "RegAlloc Reloads", ",d", False),
+            ("reg_victim_dirty_spills", "RegAlloc Victim Spills", ",d", False),
+            ("c_dispatch_entries", "JIT->C Dispatch Stub Misses", ",d", False),
+            ("c_dispatch_misses", "C Dispatch Cache Misses", ",d", False),
+            ("slow_mem_loads", "Cold Slowpath Mem Loads", ",d", False),
+            ("slow_mem_stores", "Cold Slowpath Mem Stores", ",d", False),
+            ("interp_fallback_calls", "Interpreter Fallback Calls", ",d", False),
+        ]
+        for key, title, fmt, hb in stat_rows:
+            if key in old_s or key in new_s:
+                _print_row(title, old_s.get(key, 0), new_s.get(key, 0), fmt, hb)
 
-    if "l1_dcache_misses" in old_p or "l1_dcache_misses" in new_p:
-        m_old = old_p.get("l1_dcache_misses", 0.0)
-        m_new = new_p.get("l1_dcache_misses", 0.0)
-        print(f"{'Host L1 Cache Misses':<30} | {m_old:<15.2e} | {m_new:<15.2e} | {format_delta(m_old, m_new, False)}")
+    print("=" * 84 + "\n")
 
-    print("=" * 80 + "\n")
+
+def _extract_run_result(data: Dict[str, Any]) -> Dict[str, Any]:
+    """Unwrap either a raw run dict or the combined benchmark JSON saved by --output-json."""
+    if "new_dynarec" in data and data["new_dynarec"]:
+        return data["new_dynarec"]
+    if "old_dynarec" in data and data["old_dynarec"]:
+        return data["old_dynarec"]
+    return data
 
 
 def main():
@@ -573,6 +802,9 @@ def main():
     parser.add_argument("--disk-image", type=Path, default=None, help="Virtual disk image to inject AUTOEXEC.BAT into (optional)")
     parser.add_argument("--timeout", type=float, default=180.0, help="Per-run timeout in seconds (default: 180s)")
     parser.add_argument("--perf", action="store_true", help="Record hardware performance counters using linux 'perf stat'")
+    parser.add_argument("--perf-record", type=Path, default=None, help="Run under 'perf record -g -k 1 -F 999' with BOX86_PERF_MAP=1 (no dump prologue distortion)")
+    parser.add_argument("--no-stats", action="store_true", help="Disable zero-perturbation dynarec internal telemetry collection for new dynarec")
+    parser.add_argument("--compare", nargs=2, type=Path, metavar=("BASE_JSON", "NEW_JSON"), help="Compare two saved --output-json benchmark runs and exit")
     parser.add_argument("--no-headless", action="store_true", help="Display GUI window instead of running offscreen")
     parser.add_argument("--output-json", type=Path, default=None, help="Save structured results to JSON file")
     parser.add_argument("--only", choices=["old", "new"], default=None, help="Only run old or new dynarec")
@@ -587,6 +819,15 @@ def main():
 
     args = parser.parse_args()
     script_dir = Path(__file__).resolve().parent
+
+    if args.compare:
+        a_path, b_path = args.compare
+        if not a_path.exists() or not b_path.exists():
+            sys.exit(f"Error: Both comparison JSON files must exist ({a_path}, {b_path}).")
+        res_a = _extract_run_result(json.loads(a_path.read_text(encoding="utf-8")))
+        res_b = _extract_run_result(json.loads(b_path.read_text(encoding="utf-8")))
+        print_comparison_table(res_a, res_b, a_path.stem, b_path.stem)
+        return
 
     # Breakpoint and filtering configuration
     break_before_list = [x.strip().lower() for x in args.break_before.split(",") if x.strip()]
@@ -662,6 +903,8 @@ def main():
             timeout=args.timeout,
             roms_dir=args.roms,
             use_perf=args.perf,
+            perf_record_path=args.perf_record,
+            use_stats=not args.no_stats,
             headless=headless,
             break_before=break_before_list,
             break_after=break_after_list,
@@ -672,13 +915,13 @@ def main():
             fast_forward=args.fast_forward,
         )
 
-    # Output comparison if both runs completed
+    # Output comparison or detailed summary
     if old_res and new_res:
-        print_comparison_table(old_res, new_res)
+        print_comparison_table(old_res, new_res, "Old Dynarec", "New Dynarec")
     elif old_res:
-        print(f"\nOld dynarec run completed in {old_res['wall_clock_seconds']}s. Results: {old_res.get('guest_results')}")
+        print_single_summary("Old Dynarec", old_res)
     elif new_res:
-        print(f"\nNew dynarec run completed in {new_res['wall_clock_seconds']}s. Results: {new_res.get('guest_results')}")
+        print_single_summary("New Dynarec", new_res)
 
     if args.output_json:
         data = {"old_dynarec": old_res, "new_dynarec": new_res}
