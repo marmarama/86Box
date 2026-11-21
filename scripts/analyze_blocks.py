@@ -532,8 +532,14 @@ class BDumpFile:
                     "trace": trace_entries
                 }
             else:
-                # Unknown record or corruption; advance 1 byte
-                offset += 1
+                # Unknown/corrupted record or truncated stream tail: stop parsing instead of
+                # stepping byte-by-byte into arbitrary payload bytes.
+                print(
+                    f"Warning: stopping .86bdump parse at unknown record type {rec_type} "
+                    f"(offset 0x{offset:x} / 0x{file_len:x})",
+                    file=sys.stderr,
+                )
+                break
 
     def symbolize_operand(self, op_str, host_arch):
         """Resolves [rbp +/- disp] or [x10, #imm] memory references to cpu_state fields."""
@@ -973,6 +979,29 @@ def generate_rt_table(bdump):
     print("=" * 80)
 
 
+def split_epilogue_and_cold_stubs(block_obj, host_arch):
+    """Split [epilogue_pos_off : host_byte_len] into actual exit epilogue bytes vs
+    cold out-of-line slowpath stubs appended after codegen_backend_epilogue()."""
+    h_len = block_obj.host_byte_len
+    ep_off = block_obj.epilogue_pos_off
+    if ep_off >= h_len:
+        return 0, 0
+    tail_len = h_len - ep_off
+    if host_arch == BDUMP_ARCH_X86_64:
+        # On x86-64, codegen_backend_epilogue() emits a single trailing JMP before
+        # codegen_mem_emit_slowpaths() appends cold MMIO/OOB stubs.
+        ep_len = min(5, tail_len)
+        if HAVE_CAPSTONE:
+            cs = Cs(CS_ARCH_X86, CS_MODE_64)
+            cs.detail = False
+            hcode = block_obj.get_host_code()
+            insns = list(cs.disasm(hcode[ep_off:ep_off + min(15, tail_len)], ep_off, count=1))
+            if insns:
+                ep_len = insns[0].size
+        return ep_len, max(0, tail_len - ep_len)
+    return tail_len, 0
+
+
 def generate_summary(bdump, top_n=25):
     """Aggregate telemetry, hotspot ranking, instruction mix, and exit analysis."""
     print("=" * 80)
@@ -1111,6 +1140,7 @@ def generate_summary(bdump, top_n=25):
     # Dynamic Instruction Mix Breakdown, Exit Chaining, & Fallback Leaderboard in a single streaming pass
     total_prologue_bytes = 0
     total_epilogue_bytes = 0
+    total_cold_stub_bytes = 0
     total_glue_bytes = 0
     total_mem_bytes = 0
     total_bookkeeping_bytes = 0
@@ -1146,9 +1176,11 @@ def generate_summary(bdump, top_n=25):
             continue
 
         h_len = b.host_byte_len
+        ep_len, cold_len = split_epilogue_and_cold_stubs(b, bdump.header["host_arch"])
         total_dynamic_bytes += h_len * cnt
         total_prologue_bytes += b.prologue_end_off * cnt
-        total_epilogue_bytes += (h_len - b.epilogue_pos_off) * cnt
+        total_epilogue_bytes += ep_len * cnt
+        total_cold_stub_bytes += cold_len * cnt
 
         uop_ptr = b._data_offset + b.guest_byte_len + b.guest_insn_count * 4
         spans = None
@@ -1188,6 +1220,7 @@ def generate_summary(bdump, top_n=25):
     if total_dynamic_bytes > 0:
         print(f"  Prologue / Frame Setup:       {total_prologue_bytes / total_dynamic_bytes * 100:6.2f}%")
         print(f"  Epilogue / Exit Dispatch:     {total_epilogue_bytes / total_dynamic_bytes * 100:6.2f}%")
+        print(f"  Cold Slowpath Stubs (MMIO):   {total_cold_stub_bytes / total_dynamic_bytes * 100:6.2f}%")
         print(f"  Register Allocator Glue:      {total_glue_bytes / total_dynamic_bytes * 100:6.2f}%")
         print(f"  Inlined Memory TLB Fast-Path: {total_mem_bytes / total_dynamic_bytes * 100:6.2f}%")
         print(f"  PC / Flags Bookkeeping:       {total_bookkeeping_bytes / total_dynamic_bytes * 100:6.2f}%")
@@ -1346,10 +1379,189 @@ def analyze_hang(bdump):
             inspect_block(bdump, str(seq))
 
 
+def _collect_diff_metrics(bdump):
+    """Aggregate dynamic metrics globally and per (pc, phys) block key for --diff."""
+    mm = bdump.mm
+    arch = bdump.header["host_arch"]
+    totals = defaultdict(int)
+    per_block = {}
+
+    for b in bdump.blocks:
+        cnt = b.exec_count
+        totals["compiled_blocks"] += 1
+        totals["total_execs"] += cnt
+        key = (b.pc, b.phys)
+        entry = per_block.get(key)
+        if entry is None:
+            entry = {
+                "cs_off": f"{b._cs >> 4:04x}:{b.pc - b._cs:08x}",
+                "phys": b.phys,
+                "compiles": 0,
+                "execs": 0,
+                "dyn_guest_insns": 0,
+                "dyn_host_bytes": 0,
+                "dyn_uops": 0,
+                "dyn_glue_bytes": 0,
+                "dyn_cold_bytes": 0,
+                "dyn_fallbacks": 0,
+                "host_tsc_total": 0,
+                "host_tsc_callouts": 0,
+            }
+            per_block[key] = entry
+
+        entry["compiles"] += 1
+        if cnt <= 0:
+            continue
+
+        ep_len, cold_len = split_epilogue_and_cold_stubs(b, arch)
+        dyn_h = b.host_byte_len * cnt
+        dyn_ep = ep_len * cnt
+        dyn_cold = cold_len * cnt
+        dyn_pro = b.prologue_end_off * cnt
+        dyn_gi = b.guest_insn_count * cnt
+        dyn_u = b.uop_count * cnt
+
+        uop_ptr = b._data_offset + b.guest_byte_len + b.guest_insn_count * 4
+        glue_b = 0
+        fb_cnt = 0
+        for _ in range(b.uop_count):
+            final_type, _, _, h_start, h_body, _ = struct.unpack_from("<4xI12xH14xHHHH", mm, uop_ptr)
+            uop_ptr += 44
+            glue_b += max(0, h_body - h_start)
+            if (final_type & 0xffff) == 0x11:
+                fb_cnt += 1
+
+        dyn_glue = glue_b * cnt
+        dyn_fb = fb_cnt * cnt
+
+        entry["execs"] += cnt
+        entry["dyn_guest_insns"] += dyn_gi
+        entry["dyn_host_bytes"] += dyn_h
+        entry["dyn_uops"] += dyn_u
+        entry["dyn_glue_bytes"] += dyn_glue
+        entry["dyn_cold_bytes"] += dyn_cold
+        entry["dyn_fallbacks"] += dyn_fb
+        entry["host_tsc_total"] += getattr(b, "host_tsc_total", 0)
+        entry["host_tsc_callouts"] += getattr(b, "host_tsc_callouts", 0)
+
+        totals["dyn_guest_insns"] += dyn_gi
+        totals["dyn_host_bytes"] += dyn_h
+        totals["dyn_uops"] += dyn_u
+        totals["dyn_prologue_bytes"] += dyn_pro
+        totals["dyn_epilogue_bytes"] += dyn_ep
+        totals["dyn_cold_bytes"] += dyn_cold
+        totals["dyn_glue_bytes"] += dyn_glue
+        totals["dyn_fallbacks"] += dyn_fb
+        if b.link0_target_blk != 0xffff:
+            totals["linked"] += cnt
+        else:
+            totals["unlinked"] += cnt
+        if b.exit_type == 2:
+            if b.link1_target_blk != 0xffff:
+                totals["linked"] += cnt
+            else:
+                totals["unlinked"] += cnt
+
+    return totals, per_block
+
+
+def compare_dumps(bdump_a, bdump_b, label_a, label_b, top_n=25):
+    """Compare two .86bdump files side-by-side by aggregate mix and per-PC delta."""
+    ta, ba = _collect_diff_metrics(bdump_a)
+    tb, bb = _collect_diff_metrics(bdump_b)
+
+    print("=" * 88)
+    print(f"86BDUMP DIFF COMPARISON: {os.path.basename(label_a)} -> {os.path.basename(label_b)}")
+    print("=" * 88)
+
+    def pct(part, whole):
+        return (100.0 * part / whole) if whole else 0.0
+
+    rows = [
+        ("Compiled Blocks", ta["compiled_blocks"], tb["compiled_blocks"], ",d"),
+        ("Total Executions", ta["total_execs"], tb["total_execs"], ",d"),
+        ("Dynamic Guest Insns", ta["dyn_guest_insns"], tb["dyn_guest_insns"], ",d"),
+        ("Dynamic Host Bytes", ta["dyn_host_bytes"], tb["dyn_host_bytes"], ",d"),
+        (
+            "Host B / Guest Insn",
+            ta["dyn_host_bytes"] / (ta["dyn_guest_insns"] or 1),
+            tb["dyn_host_bytes"] / (tb["dyn_guest_insns"] or 1),
+            ".2f",
+        ),
+        ("Epilogue % of DynBytes", pct(ta["dyn_epilogue_bytes"], ta["dyn_host_bytes"]), pct(tb["dyn_epilogue_bytes"], tb["dyn_host_bytes"]), ".2f"),
+        ("Cold Stubs % of DynBytes", pct(ta["dyn_cold_bytes"], ta["dyn_host_bytes"]), pct(tb["dyn_cold_bytes"], tb["dyn_host_bytes"]), ".2f"),
+        ("RegAlloc Glue %", pct(ta["dyn_glue_bytes"], ta["dyn_host_bytes"]), pct(tb["dyn_glue_bytes"], tb["dyn_host_bytes"]), ".2f"),
+        (
+            "Direct Chain Rate %",
+            pct(ta["linked"], ta["linked"] + ta["unlinked"]),
+            pct(tb["linked"], tb["linked"] + tb["unlinked"]),
+            ".2f",
+        ),
+        ("Interp Fallback Execs", ta["dyn_fallbacks"], tb["dyn_fallbacks"], ",d"),
+    ]
+
+    print(f"  {'Metric':<26} | {'Base (A)':>16} | {'New (B)':>16} | {'Delta (B-A)':>18}")
+    print("  " + "-" * 84)
+    for name, va, vb, fmt in rows:
+        delta = vb - va
+        if fmt.endswith("d"):
+            da = f"{int(va):,d}"
+            db = f"{int(vb):,d}"
+            dd = f"{int(delta):+,d}"
+            if va:
+                dd += f" ({(delta / va) * 100:+.1f}%)"
+        else:
+            da = format(va, fmt)
+            db = format(vb, fmt)
+            dd = f"{delta:+.2f}"
+        print(f"  {name:<26} | {da:>16} | {db:>16} | {dd:>18}")
+    print()
+
+    all_keys = set(ba.keys()) | set(bb.keys())
+    diffs = []
+    for k in all_keys:
+        ea = ba.get(k)
+        eb = bb.get(k)
+        ha = ea["dyn_host_bytes"] if ea else 0
+        hb = eb["dyn_host_bytes"] if eb else 0
+        delta_h = hb - ha
+        if delta_h == 0:
+            continue
+        meta = eb or ea
+        diffs.append((delta_h, meta["cs_off"], meta["phys"], ea, eb))
+
+    diffs.sort(key=lambda x: x[0], reverse=True)
+    regs = [d for d in diffs if d[0] > 0][:top_n]
+    imps = [d for d in reversed(diffs) if d[0] < 0][:top_n]
+
+    def _print_diff_list(title, items):
+        print(title)
+        if not items:
+            print("  (none)")
+            print()
+            return
+        print(f"  {'CS:EIP':<13} {'Phys':<8} | {'Exec A->B':>21} | {'DynHostB A->B':>23} | {'Delta Bytes':>13}")
+        print("  " + "-" * 84)
+        for delta_h, cs_off, phys, ea, eb in items:
+            exa = ea["execs"] if ea else 0
+            exb = eb["execs"] if eb else 0
+            ha = ea["dyn_host_bytes"] if ea else 0
+            hb = eb["dyn_host_bytes"] if eb else 0
+            print(
+                f"  {cs_off:<13} {phys:08x} | {exa:9,d}->{exb:<9,d} | "
+                f"{ha:10,d}->{hb:<10,d} | {delta_h:+13,d}"
+            )
+        print()
+
+    _print_diff_list(f"--- TOP {len(regs)} REGRESSIONS (Largest +Dynamic Host Bytes) ---", regs)
+    _print_diff_list(f"--- TOP {len(imps)} IMPROVEMENTS (Largest -Dynamic Host Bytes) ---", imps)
+
+
 def main():
     parser = argparse.ArgumentParser(description="86Box Dynarec Block Dump Analysis & Linting Tool")
     parser.add_argument("dump_file", help="Path to .86bdump binary file")
     parser.add_argument("--summary", action="store_true", help="Print aggregate telemetry, hotspot ranking, and instruction mix")
+    parser.add_argument("--diff", metavar="OTHER_DUMP", help="Compare against a second .86bdump file (dump_file=base A, --diff=new B)")
     parser.add_argument("--inspect-block", metavar="ID_OR_PC", help="Inspect a specific block by block_nr, compile_seq, or hex PC")
     parser.add_argument("--lint", action="store_true", help="Run automated linter and anti-pattern detector")
     parser.add_argument("--hang", action="store_true", help="Run hang detector & flight-recorder root-cause analysis")
@@ -1369,10 +1581,21 @@ def main():
         sys.exit(1)
 
     # If no flags given, default to --summary (and auto-run --hang if a hang record is present)
-    if not args.summary and not args.inspect_block and not args.lint and not args.rt_timeline and not args.hang:
+    if not args.summary and not args.inspect_block and not args.lint and not args.rt_timeline and not args.hang and not args.diff:
         args.summary = True
         if bdump.hang_record:
             args.hang = True
+
+    if args.diff:
+        if not os.path.exists(args.diff):
+            print(f"Error: Diff target '{args.diff}' does not exist.", file=sys.stderr)
+            sys.exit(1)
+        try:
+            bdump_b = BDumpFile(args.diff)
+        except Exception as e:
+            print(f"Error parsing '{args.diff}': {e}", file=sys.stderr)
+            sys.exit(1)
+        compare_dumps(bdump, bdump_b, args.dump_file, args.diff, top_n=args.top)
 
     if args.summary:
         generate_summary(bdump, top_n=args.top)
