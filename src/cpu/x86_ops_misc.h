@@ -1090,7 +1090,7 @@ opLOADALL386(UNUSED(uint32_t fetchdat))
     loadall386_load_segment(la_addr + 0xc0, &cpu_state.seg_es);
 
     if (CPL == 3 && oldcpl != 3)
-        flushmmucache_nopc();
+        flushmmucache_cpl();
     oldcpl = CPL;
 
     CLOCK_CYCLES(350);

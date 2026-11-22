@@ -223,7 +223,7 @@ seg_desc_cache_update_pages(void)
     seg_desc_cache_flush();
 
     /* Invalidate writelookup mappings so that writes to these pages route via page_lookup */
-    flushmmucache_nopc();
+    flushmmucache_write();
 }
 
 static void

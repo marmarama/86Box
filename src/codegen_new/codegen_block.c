@@ -1404,18 +1404,28 @@ codegen_handle_dispatch(void)
     } else {
         uintptr_t lookup = (uintptr_t) readlookup2[pc >> 12];
         if (lookup == (uintptr_t) -1) {
-            cpu_state.last_block_nr = prev_block_nr;
-            codegen_stats.c_dispatch_miss_tlb++;
-            codegen_stats.c_dispatch_misses++;
-            if (codegen_profile_active) {
-                uint64_t elapsed = host_rdtsc() - t_dispatch_start;
-                codegen_host_profile.tsc_c_dispatcher += elapsed;
-                if (codegen_current_executing_block)
-                    codegen_current_executing_block->host_tsc_callouts += elapsed;
+            uint64_t pa64 = mmutranslate_read_noabrt_accessed(pc);
+            if (pa64 > 0xffffffffULL) {
+                cpu_state.last_block_nr = prev_block_nr;
+                codegen_stats.c_dispatch_miss_tlb++;
+                codegen_stats.c_dispatch_misses++;
+                if (codegen_profile_active) {
+                    uint64_t elapsed = host_rdtsc() - t_dispatch_start;
+                    codegen_host_profile.tsc_c_dispatcher += elapsed;
+                    if (codegen_current_executing_block)
+                        codegen_current_executing_block->host_tsc_callouts += elapsed;
+                }
+                return NULL; /* Missing PDE/PTE or fault -> let C handle #PF */
             }
-            return NULL; /* TLB miss -> let C handle MMU translation */
+            phys_addr = (uint32_t) pa64 & rammask;
+            if (mem_addr_is_ram(phys_addr)) {
+                addreadlookup(pc, phys_addr & ~0xfffU);
+            } else {
+                codegen_stats.c_dispatch_tlb_nonram++;
+            }
+        } else {
+            phys_addr = (uint32_t) (lookup + pc - (uintptr_t) ram);
         }
-        phys_addr = (uint32_t) (lookup + pc - (uintptr_t) ram);
     }
 
     /* Check device memory execution fallback */
