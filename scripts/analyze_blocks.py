@@ -32,7 +32,8 @@ except ImportError:
 
 # File Magic & Versions
 BDUMP_MAGIC = 0x44423638  # "86BD"
-BDUMP_VERSION = 1
+BDUMP_VERSION_MIN = 1
+BDUMP_VERSION     = 2
 
 # Host Architectures
 BDUMP_ARCH_X86_64      = 1
@@ -320,7 +321,7 @@ class BDumpFile:
 
         if magic != BDUMP_MAGIC:
             raise ValueError(f"Invalid magic: 0x{magic:08x} (expected 0x{BDUMP_MAGIC:08x})")
-        if version != BDUMP_VERSION:
+        if version < BDUMP_VERSION_MIN or version > BDUMP_VERSION:
             raise ValueError(f"Unsupported version: {version}")
 
         self.header = {
@@ -345,8 +346,24 @@ class BDumpFile:
         self.symbols_sorted = sorted(self.symbols.items(), key=lambda x: x[0])
 
         # Parse records
-        compile_rec_size = 68
-        exec_rec_size = 44
+        if version >= 2:
+            compile_rec_fmt = "<BBIIIIIIIHBBHHHHHHQQQ"
+            compile_rec_size = 70
+            exec_rec_fmt = "<BBIIQQQIIII"
+            exec_rec_size = 50
+            hang_rec_fmt = "<BBIIQQII"
+            hang_rec_size = 34
+            trace_entry_fmt = "<IIHIIIIIIIIIIiI"
+            trace_entry_size = 58
+        else:
+            compile_rec_fmt = "<BBHIIIIIIHBBHHHHHHQQQ"
+            compile_rec_size = 68
+            exec_rec_fmt = "<BBHIQQQIIHH"
+            exec_rec_size = 44
+            hang_rec_fmt = "<BBHIQQIHH"
+            hang_rec_size = 32
+            trace_entry_fmt = "<IHHIIIIIIIIIIiI"
+            trace_entry_size = 56
         profile_rec_size_old = 112
         profile_rec_size_new = 144
         rt_sample_size = 8
@@ -356,7 +373,7 @@ class BDumpFile:
             if rec_type == BDUMP_REC_COMPILE:
                 if offset + compile_rec_size > file_len:
                     break
-                rec_tuple = struct.unpack_from("<BBHIIIIIIHBBHHHHHHQQQ", data, offset)
+                rec_tuple = struct.unpack_from(compile_rec_fmt, data, offset)
                 offset += compile_rec_size
 
                 block = BDumpBlock(rec_tuple, offset, self)
@@ -381,7 +398,7 @@ class BDumpFile:
                 (rec_type, inv_reason, block_nr, compile_seq, exec_count,
                  host_tsc_total, host_tsc_callouts,
                  link0_pc, link1_pc, link0_blk, link1_blk) = struct.unpack_from(
-                    "<BBHIQQQIIHH", data, offset
+                    exec_rec_fmt, data, offset
                 )
                 offset += exec_rec_size
                 b = self.blocks_by_seq.get(compile_seq)
@@ -485,14 +502,10 @@ class BDumpFile:
                 else:
                     break
             elif rec_type == BDUMP_REC_HANG:
-                hang_rec_size = 32
-                trace_entry_size = 56
                 if offset + hang_rec_size > file_len:
                     break
-                (rec_type, hang_reason, uniq_blks, trace_cnt,
-                 spin_iters, chained_streak, trig_seq, trig_nr, _resvd) = struct.unpack_from(
-                    "<BBHIQQIHH", data, offset
-                )
+                hang_vals = struct.unpack_from(hang_rec_fmt, data, offset)
+                rec_type, hang_reason, uniq_blks, trace_cnt, spin_iters, chained_streak, trig_seq, trig_nr = hang_vals[:8]
                 offset += hang_rec_size
                 trace_entries = []
                 for _ in range(trace_cnt):
@@ -501,7 +514,7 @@ class BDumpFile:
                     (c_seq, b_nr, flg_op, pc, phys,
                      eax, ecx, edx, ebx, esp, ebp, esi, edi,
                      cycles, flg_res) = struct.unpack_from(
-                        "<IHHIIIIIIIIIIiI", data, offset
+                        trace_entry_fmt, data, offset
                     )
                     offset += trace_entry_size
                     trace_entries.append({

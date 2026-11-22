@@ -10,7 +10,7 @@
 #include "codegen_ir.h"
 
 #define BDUMP_MAGIC   0x44423638U /* "86BD" */
-#define BDUMP_VERSION 1
+#define BDUMP_VERSION 2
 
 enum bdump_host_arch {
     BDUMP_ARCH_X86_64      = 1,
@@ -62,7 +62,7 @@ typedef struct bdump_symbol_entry_t {
 typedef struct bdump_compile_record_t {
     uint8_t  rec_type;         /* BDUMP_REC_COMPILE */
     uint8_t  exit_type;        /* BLOCK_EXIT_NONE / DIRECT_1 / COND_2 / RET */
-    uint16_t block_nr;         /* Index in codeblock[] */
+    uint32_t block_nr;         /* Index in codeblock[] */
     uint32_t compile_seq;      /* Monotonic compilation ID */
     uint32_t pc;               /* Linear entry address (cs + eip) */
     uint32_t _cs;              /* CS base */
@@ -111,15 +111,15 @@ typedef struct bdump_uop_entry_t {
 typedef struct bdump_exec_record_t {
     uint8_t  rec_type;         /* BDUMP_REC_EXEC */
     uint8_t  invalidate_reason;/* 0 = VM exit, 1 = SMC dirty flush, 2 = eviction */
-    uint16_t block_nr;
+    uint32_t block_nr;
     uint32_t compile_seq;      /* Matches bdump_compile_record_t.compile_seq */
     uint64_t exec_count;       /* Number of times this block was entered */
     uint64_t host_tsc_total;   /* Inclusive host TSC cycles spent in this block */
     uint64_t host_tsc_callouts;/* Host TSC cycles spent in C callouts from this block */
     uint32_t link0_target_pc;
     uint32_t link1_target_pc;
-    uint16_t link0_target_blk;
-    uint16_t link1_target_blk;
+    uint32_t link0_target_blk;
+    uint32_t link1_target_blk;
 } bdump_exec_record_t;
 
 typedef struct bdump_host_profile_t {
@@ -156,7 +156,7 @@ typedef struct bdump_rt_sample_t {
 
 typedef struct bdump_trace_entry_t {
     uint32_t tr_compile_seq;         /* Compile sequence ID of entered block */
-    uint16_t tr_block_nr;            /* Index in codeblock[] */
+    uint32_t tr_block_nr;            /* Index in codeblock[] */
     uint16_t tr_flags_op;            /* Lazy flags operation ID */
     uint32_t tr_pc;                  /* Linear PC (cs + eip) */
     uint32_t tr_phys;                /* Physical address */
@@ -175,13 +175,12 @@ typedef struct bdump_trace_entry_t {
 typedef struct bdump_hang_record_t {
     uint8_t  rec_type;                /* BDUMP_REC_HANG (4) */
     uint8_t  hang_reason;             /* bdump_hang_reason */
-    uint16_t unique_blocks_in_window; /* Number of unique blocks in active spin window */
+    uint32_t unique_blocks_in_window; /* Number of unique blocks in active spin window */
     uint32_t trace_count;             /* Number of trailing bdump_trace_entry_t records */
     uint64_t spin_iterations;         /* Consecutive block entries in the current spin window */
     uint64_t chained_streak;          /* Consecutive chained block transfers without returning to C */
     uint32_t trigger_compile_seq;     /* compile_seq of block where hang triggered */
-    uint16_t trigger_block_nr;        /* block_nr where hang triggered */
-    uint16_t reserved;
+    uint32_t trigger_block_nr;        /* block_nr where hang triggered */
 } bdump_hang_record_t;
 
 #pragma pack(pop)

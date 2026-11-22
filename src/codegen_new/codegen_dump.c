@@ -61,7 +61,7 @@ static uint64_t            hang_chained_streak        = 0;
 static uint64_t            hang_spin_iterations       = 0;
 static uint64_t            hang_window_entries        = 0;
 static uint64_t            hang_seen_bitmap[(BLOCK_SIZE + 63) / 64];
-static uint16_t            hang_last_unique_blocks    = 0;
+static uint32_t            hang_last_unique_blocks    = 0;
 static volatile sig_atomic_t hang_triggered           = 0;
 
 static void codegen_trigger_hang(uint8_t reason, codeblock_t *trigger_blk, int from_signal);
@@ -917,7 +917,7 @@ codegen_dump_perf_map_block(codeblock_t *block)
     if (!perf_map_fp || !block || dump_chunk_count <= 0)
         return;
 
-    uint16_t block_nr = (codeblock) ? (uint16_t) (block - codeblock) : 0;
+    uint32_t block_nr = (codeblock) ? (uint32_t) (block - codeblock) : 0;
     for (int i = 0; i < dump_chunk_count; i++) {
         if (dump_chunks[i].len == 0)
             continue;
@@ -979,7 +979,7 @@ codegen_dump_compile_block(codeblock_t *block, ir_data_t *ir,
 
     block->compile_seq = ++compile_seq_counter;
 
-    uint16_t block_nr = (codeblock) ? (uint16_t) (block - codeblock) : 0;
+    uint32_t block_nr = (codeblock) ? (uint32_t) (block - codeblock) : 0;
 
     /* Calculate guest bytes length from instruction spans */
     uint16_t insn_count = block->ins;
@@ -1142,7 +1142,7 @@ codegen_dump_exec_block(codeblock_t *block, uint8_t invalidate_reason)
     if (!dump_active || !dump_fp || !block || block->compile_seq == 0)
         return;
 
-    uint16_t block_nr = (codeblock) ? (uint16_t) (block - codeblock) : 0;
+    uint32_t block_nr = (codeblock) ? (uint32_t) (block - codeblock) : 0;
 
     if (dump_min_exec > 0 && buffered_blocks) {
         if (!buffered_blocks[block_nr].data) {
@@ -1196,13 +1196,13 @@ codegen_dump_exec_block(codeblock_t *block, uint8_t invalidate_reason)
     }
 }
 
-static uint16_t
+static uint32_t
 count_seen_blocks(void)
 {
-    uint16_t count = 0;
+    uint32_t count = 0;
     for (size_t i = 0; i < sizeof(hang_seen_bitmap) / sizeof(hang_seen_bitmap[0]); i++) {
         if (hang_seen_bitmap[i])
-            count += (uint16_t) __builtin_popcountll(hang_seen_bitmap[i]);
+            count += (uint32_t) __builtin_popcountll(hang_seen_bitmap[i]);
     }
     return count;
 }
@@ -1214,9 +1214,9 @@ codegen_trigger_hang(uint8_t reason, codeblock_t *trigger_blk, int from_signal)
         return;
     hang_triggered = 1;
 
-    uint16_t trig_nr  = (trigger_blk && codeblock) ? (uint16_t) (trigger_blk - codeblock) : 0;
+    uint32_t trig_nr  = (trigger_blk && codeblock) ? (uint32_t) (trigger_blk - codeblock) : 0;
     uint32_t trig_seq = trigger_blk ? trigger_blk->compile_seq : 0;
-    uint16_t cur_uniq = count_seen_blocks();
+    uint32_t cur_uniq = count_seen_blocks();
     if (cur_uniq == 0 && hang_last_unique_blocks > 0)
         cur_uniq = hang_last_unique_blocks;
 
@@ -1274,7 +1274,7 @@ codegen_trigger_hang(uint8_t reason, codeblock_t *trigger_blk, int from_signal)
         /* Force-flush any buffered blocks that participated in the flight recorder even if < dump_min_exec */
         if (dump_min_exec > 0 && buffered_blocks && codeblock) {
             for (uint32_t i = 0; i < trace_count; i++) {
-                uint16_t bnr = ordered_trace[i].tr_block_nr;
+                uint32_t bnr = ordered_trace[i].tr_block_nr;
                 if (bnr < BLOCK_SIZE && codeblock[bnr].valid && codeblock[bnr].exec_count < dump_min_exec) {
                     codeblock[bnr].exec_count = dump_min_exec;
                 }
@@ -1354,7 +1354,7 @@ codegen_dump_enter_block(codeblock_t *block)
         codegen_current_executing_block = block;
     }
 
-    uint16_t block_nr = (codeblock) ? (uint16_t) (block - codeblock) : 0;
+    uint32_t block_nr = (codeblock) ? (uint32_t) (block - codeblock) : 0;
 
     if (flight_recorder_enabled) {
         bdump_trace_entry_t *e = &flight_recorder[flight_recorder_total & (FLIGHT_RECORDER_SIZE - 1)];
@@ -1391,7 +1391,7 @@ codegen_dump_enter_block(codeblock_t *block)
 
         uint64_t check_interval = (hang_spin_limit < 262144ULL) ? hang_spin_limit : 262144ULL;
         if (hang_window_entries >= check_interval) {
-            uint16_t uniq = count_seen_blocks();
+            uint32_t uniq = count_seen_blocks();
             hang_last_unique_blocks = uniq;
             if (uniq <= 32) {
                 hang_spin_iterations += hang_window_entries;
