@@ -622,6 +622,22 @@ IPCServer::handleDynarecGetStats(const QJsonObject &params, QString &errorMsg)
     stats[QStringLiteral("slow_mem_stores")]             = static_cast<qint64>(codegen_stats.slow_mem_stores);
     stats[QStringLiteral("interp_fallback_calls")]       = static_cast<qint64>(codegen_stats.interp_fallback_calls);
 
+    static const char *const stub_miss_names[STUB_MISS_COUNT] = {
+#define X(id, name) name,
+        CODEGEN_STUB_MISS_REASONS
+#undef X
+    };
+    QJsonObject stubMiss;
+    for (int i = 0; i < STUB_MISS_COUNT; i++) {
+        if (codegen_stats.stub_miss_total[i] > 0) {
+            QJsonObject entry;
+            entry[QStringLiteral("total")] = static_cast<qint64>(codegen_stats.stub_miss_total[i]);
+            entry[QStringLiteral("c_hit")] = static_cast<qint64>(codegen_stats.stub_miss_c_hit[i]);
+            stubMiss[QString::fromLatin1(stub_miss_names[i])] = entry;
+        }
+    }
+    stats[QStringLiteral("stub_miss_breakdown")] = stubMiss;
+
     QJsonArray fallbacks;
     for (int i = 0; i < CODEGEN_STATS_FALLBACK_SLOTS; i++) {
         if (codegen_stats.fallbacks[i].fn_addr && codegen_stats.fallbacks[i].count) {

@@ -698,6 +698,15 @@ def print_single_summary(label: str, res: Dict[str, Any]):
             f"jit_ev={s.get('jit_event_entries', 0):,} slow_mem={s.get('slow_mem_loads', 0)+s.get('slow_mem_stores', 0):,} "
             f"interp_calls={s.get('interp_fallback_calls', 0):,}"
         )
+        sb = s.get("stub_miss_breakdown", {})
+        if sb:
+            tot_sb = max(1, s.get("c_dispatch_entries", 0))
+            parts = []
+            for k, v in sorted(sb.items(), key=lambda kv: kv[1].get("total", 0), reverse=True):
+                t = v.get("total", 0)
+                h = v.get("c_hit", 0)
+                parts.append(f"{k}={t:,}({100.0*t/tot_sb:.1f}%,hit={h:,})")
+            print(f"  Stub Misses      : {' | '.join(parts)}")
     if res.get("perf_record_path"):
         print(f"  Perf Sample Data : {res['perf_record_path']} (analyze with: perf report -i {res['perf_record_path']})")
     print("=" * 80 + "\n")

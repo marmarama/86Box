@@ -1355,11 +1355,14 @@ codegen_mark_code_present_multibyte(codeblock_t *block, uint32_t start_pc, int l
 void *
 codegen_handle_dispatch(void)
 {
+    uint32_t miss_reason   = codegen_stub_miss_reason;
     uint16_t prev_block_nr = cpu_state.last_block_nr;
     int      prev_exit_idx = cpu_state.last_exit_idx;
     cpu_state.last_block_nr = 0;
 
     codegen_stats.c_dispatch_entries++;
+    if (miss_reason < STUB_MISS_COUNT)
+        codegen_stats.stub_miss_total[miss_reason]++;
 
     /* 1. Cycle & asynchronous event check: */
     cpu_update_exit_request();
@@ -1470,6 +1473,8 @@ codegen_handle_dispatch(void)
 
     if (valid) {
         codegen_stats.c_dispatch_hits++;
+        if (miss_reason < STUB_MISS_COUNT)
+            codegen_stats.stub_miss_c_hit[miss_reason]++;
         if ((block->flags & CODEBLOCK_BYTE_MASK) && !(block->flags & CODEBLOCK_NO_IMMEDIATES) &&
             block->dirty_list_recompile_hits) {
             block->dirty_list_recompile_hits = 0;

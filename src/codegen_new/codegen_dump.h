@@ -294,6 +294,27 @@ typedef struct codegen_stats_t {
     uint64_t jit_event_exited;
     uint64_t interp_fallback_compiled;
 
+    /* Per-branch breakdown of codegen_dispatch_stub cold exits */
+    #define CODEGEN_STUB_MISS_REASONS \
+        X(CYCLES, "cycles") \
+        X(EXIT, "exit_req") \
+        X(LAST_BLOCK, "last_block_nr") \
+        X(CWP, "code_write_pend") \
+        X(PROF, "profile_active") \
+        X(TLB, "tlb_miss") \
+        X(VALID, "block_invalid") \
+        X(PC, "pc_mismatch") \
+        X(CS, "cs_mismatch") \
+        X(PHYS, "phys_mismatch") \
+        X(STATUS, "status_mismatch") \
+        X(PM2, "page_mask2") \
+        X(DIRTY, "dirty_mask") \
+        X(FLAGS1, "flags1_special") \
+        X(FLAGS2, "not_recompiled")
+
+    uint64_t stub_miss_total[15];
+    uint64_t stub_miss_c_hit[15];
+
     /* Opt-in runtime cold counters enabled under BOX86_STATS=1 (zero rdtsc/prologue cost) */
     uint64_t slow_mem_loads;
     uint64_t slow_mem_stores;
@@ -301,7 +322,15 @@ typedef struct codegen_stats_t {
     codegen_fallback_entry_t fallbacks[CODEGEN_STATS_FALLBACK_SLOTS];
 } codegen_stats_t;
 
+enum {
+#define X(id, name) STUB_MISS_##id,
+    CODEGEN_STUB_MISS_REASONS
+#undef X
+    STUB_MISS_COUNT
+};
+
 extern codegen_stats_t codegen_stats;
+extern uint32_t        codegen_stub_miss_reason;
 
 enum {
     TRIGGER_NONE = 0,

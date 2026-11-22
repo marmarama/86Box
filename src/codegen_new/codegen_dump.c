@@ -37,6 +37,13 @@ int                  codegen_hang_detect_active       = 0;
 int                  codegen_stats_active             = 0;
 codeblock_t         *codegen_current_executing_block  = NULL;
 codegen_stats_t      codegen_stats                    = {0};
+uint32_t             codegen_stub_miss_reason         = 0;
+
+static const char *const stub_miss_names[STUB_MISS_COUNT] = {
+#define X(id, name) name,
+    CODEGEN_STUB_MISS_REASONS
+#undef X
+};
 
 static int  stats_print_on_exit = 0;
 static char stats_json_path[512] = "";
@@ -502,6 +509,18 @@ codegen_stats_dump_report(FILE *fp)
             (unsigned long long) codegen_stats.jit_event_entries,
             (unsigned long long) codegen_stats.jit_event_replenished,
             (unsigned long long) codegen_stats.jit_event_exited);
+    if (codegen_stats.c_dispatch_entries > 0) {
+        fprintf(fp, "  stub_miss_breakdown:\n");
+        for (int i = 0; i < STUB_MISS_COUNT; i++) {
+            if (codegen_stats.stub_miss_total[i] > 0) {
+                fprintf(fp, "    %-16s total=%llu c_hit=%llu (%.1f%% of misses)\n",
+                        stub_miss_names[i],
+                        (unsigned long long) codegen_stats.stub_miss_total[i],
+                        (unsigned long long) codegen_stats.stub_miss_c_hit[i],
+                        100.0 * (double) codegen_stats.stub_miss_total[i] / (double) codegen_stats.c_dispatch_entries);
+            }
+        }
+    }
     fprintf(fp, "  cold_calls: slow_loads=%llu slow_stores=%llu interp_fallback_compiled=%llu interp_fallback_calls=%llu\n",
             (unsigned long long) codegen_stats.slow_mem_loads,
             (unsigned long long) codegen_stats.slow_mem_stores,
@@ -605,6 +624,19 @@ codegen_stats_write_json(const char *path)
     fprintf(fp, "  \"slow_mem_loads\": %llu,\n", (unsigned long long) codegen_stats.slow_mem_loads);
     fprintf(fp, "  \"slow_mem_stores\": %llu,\n", (unsigned long long) codegen_stats.slow_mem_stores);
     fprintf(fp, "  \"interp_fallback_calls\": %llu,\n", (unsigned long long) codegen_stats.interp_fallback_calls);
+    fprintf(fp, "  \"stub_miss_breakdown\": {");
+    int first_sb = 1;
+    for (int i = 0; i < STUB_MISS_COUNT; i++) {
+        if (codegen_stats.stub_miss_total[i] > 0) {
+            fprintf(fp, "%s\n    \"%s\": {\"total\": %llu, \"c_hit\": %llu}",
+                    first_sb ? "" : ",",
+                    stub_miss_names[i],
+                    (unsigned long long) codegen_stats.stub_miss_total[i],
+                    (unsigned long long) codegen_stats.stub_miss_c_hit[i]);
+            first_sb = 0;
+        }
+    }
+    fprintf(fp, "%s},\n", first_sb ? "" : "\n  ");
     fprintf(fp, "  \"fallbacks\": [");
     int first = 1;
     for (int i = 0; i < CODEGEN_STATS_FALLBACK_SLOTS; i++) {

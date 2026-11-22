@@ -271,6 +271,15 @@ def cmd_dynarec_stats(client, args):
         f"slow_stores={s.get('slow_mem_stores', 0)} interp_compiled={s.get('interp_fallback_compiled', 0)} "
         f"interp_calls={s.get('interp_fallback_calls', 0)}"
     )
+    sb = s.get("stub_miss_breakdown", {})
+    if sb:
+        tot_sb = max(1, s.get("c_dispatch_entries", 0))
+        top_sb = sorted(sb.items(), key=lambda kv: kv[1].get("total", 0), reverse=True)
+        print("  Stub Misses :")
+        for k, v in top_sb:
+            t = v.get("total", 0)
+            h = v.get("c_hit", 0)
+            print(f"    {k:<16} total={t:>12,}  c_hit={h:>12,}  ({100.0 * t / tot_sb:5.1f}%)")
     if res.get("reset_performed"):
         print("  (Counters reset after snapshot)")
 
