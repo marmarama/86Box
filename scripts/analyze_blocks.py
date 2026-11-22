@@ -1166,6 +1166,7 @@ def generate_summary(bdump, top_n=25):
     fallback_ops = Counter()
 
     mem_uops = {0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46}
+    exit_uops = {0x1a, 0x1b} # UOP_EXIT_BLOCK, UOP_EXIT_BLOCK_RET
     book_regs = {8, 9, 10, 11, 12, 13}
     mm = bdump.mm
 
@@ -1214,6 +1215,8 @@ def generate_summary(bdump, top_n=25):
 
             if uop_code in mem_uops:
                 total_mem_bytes += body_len * cnt
+            elif uop_code in exit_uops:
+                total_epilogue_bytes += body_len * cnt
             elif dest_base in book_regs:
                 total_bookkeeping_bytes += body_len * cnt
             else:
