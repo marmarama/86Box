@@ -999,7 +999,9 @@ codegen_block_start_recompile(codeblock_t *block)
     block->head_mem_block = codegen_allocator_allocate(NULL, block_current);
     block->data           = codeblock_allocator_get_ptr(block->head_mem_block);
 
-    block->status = cpu_cur_status;
+    /* Preserve monotonic CPU_STATUS_MASK superset bits captured at codegen_block_init
+       so toggling states (e.g. FPU_UINT64 / FPU_DISABLED) cannot downgrade the block. */
+    block->status = cpu_cur_status | (block->status & CPU_STATUS_MASK);
 
     block->page_mask = block->page_mask2 = 0;
     block->ins                           = 0;
@@ -1020,9 +1022,9 @@ codegen_block_start_recompile(codeblock_t *block)
 
     codegen_flags_changed  = 0;
     codegen_last_flags_op  = FLAGS_INVALID;
-    codegen_fpu_entered    = !(cpu_cur_status & CPU_STATUS_FPU_DISABLED);
+    codegen_fpu_entered    = !(block->status & CPU_STATUS_FPU_DISABLED);
     codegen_mmx_entered    = 0;
-    codegen_fpu_has_uint64 = (cpu_cur_status & CPU_STATUS_FPU_UINT64) != 0;
+    codegen_fpu_has_uint64 = (block->status & CPU_STATUS_FPU_UINT64) != 0;
 
     codegen_fpu_loaded_iq[0] = codegen_fpu_loaded_iq[1] = codegen_fpu_loaded_iq[2] = codegen_fpu_loaded_iq[3] = codegen_fpu_loaded_iq[4] = codegen_fpu_loaded_iq[5] = codegen_fpu_loaded_iq[6] = codegen_fpu_loaded_iq[7] = 0;
 
@@ -1031,8 +1033,8 @@ codegen_block_start_recompile(codeblock_t *block)
     block->TOP = cpu_state.TOP & 7;
     block->flags |= CODEBLOCK_WAS_RECOMPILED;
 
-    codegen_flat_ds = !(cpu_cur_status & CPU_STATUS_NOTFLATDS);
-    codegen_flat_ss = !(cpu_cur_status & CPU_STATUS_NOTFLATSS);
+    codegen_flat_ds = !(block->status & CPU_STATUS_NOTFLATDS);
+    codegen_flat_ss = !(block->status & CPU_STATUS_NOTFLATSS);
 
     if (block->flags & CODEBLOCK_BYTE_MASK) {
         block->dirty_mask  = &page->byte_dirty_mask[(block->phys >> PAGE_BYTE_MASK_SHIFT) & PAGE_BYTE_MASK_OFFSET_MASK];
@@ -1214,8 +1216,12 @@ codegen_block_end_recompile(codeblock_t *block)
     codegen_block_generate_end_mask_recompile();
     add_to_block_list(block);
 
-    if (!(block->flags & CODEBLOCK_HAS_FPU))
+    /* Pure integer/system blocks never emit UOP_FP_ENTER or IREG_ST_i64 ops,
+       so mark them compatible with any FPU_DISABLED / FPU_UINT64 state. */
+    if (!(block->flags & CODEBLOCK_HAS_FPU)) {
         block->flags &= ~CODEBLOCK_STATIC_TOP;
+        block->status |= CPU_STATUS_FPU_DISABLED | CPU_STATUS_FPU_UINT64;
+    }
 
     codegen_accumulate_flush(ir_data);
     if (codegen_ss_loaded) {

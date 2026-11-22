@@ -976,7 +976,8 @@ dynarec_link_previous_block(codeblock_t *dst_block, uint32_t prev_block_nr, int 
                               (dst_block->pc - dst_block->_cs) :
                               ((dst_block->pc - dst_block->_cs) & 0xffff);
             if ((src_block->exit_type == BLOCK_EXIT_RET || src_block->links[exit_idx].target_pc == dst_pc) &&
-                !((src_block->status ^ dst_block->status) & (CPU_STATUS_FLAGS | CPU_STATUS_MASK)) &&
+                !((src_block->status ^ dst_block->status) & (CPU_STATUS_FLAGS | CPU_STATUS_NOTFLATDS | CPU_STATUS_NOTFLATSS)) &&
+                !(src_block->status & ~dst_block->status & (CPU_STATUS_FPU_DISABLED | CPU_STATUS_FPU_UINT64)) &&
                 !(src_block->flags & CODEBLOCK_IN_DIRTY_LIST) &&
                 !(dst_block->flags & CODEBLOCK_STATIC_TOP) &&
                 !(dst_block->flags & CODEBLOCK_IN_DIRTY_LIST)) {

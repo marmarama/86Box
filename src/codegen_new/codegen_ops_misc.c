@@ -845,26 +845,26 @@ ropPREFETCH(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), uint32_t 
 }
 
 uint32_t
-ropFEMMS(UNUSED(codeblock_t *block), ir_data_t *ir, UNUSED(uint8_t opcode), UNUSED(uint32_t fetchdat), UNUSED(uint32_t op_32), uint32_t op_pc)
+ropFEMMS(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), UNUSED(uint32_t fetchdat), UNUSED(uint32_t op_32), uint32_t op_pc)
 {
     uop_MOV_IMM(ir, IREG_oldpc, cpu_state.oldpc);
     uop_CALL_FUNC_RESULT(ir, IREG_temp0, codegen_femms);
     uop_CMP_IMM_JZ(ir, IREG_temp0, 1, codegen_exit_rout);
 
     codegen_mmx_entered = 0;
-    codegen_fpu_entered = !(cpu_cur_status & CPU_STATUS_FPU_DISABLED);
+    codegen_fpu_entered = !(block->status & CPU_STATUS_FPU_DISABLED);
     return op_pc;
 }
 
 uint32_t
-ropEMMS(UNUSED(codeblock_t *block), ir_data_t *ir, UNUSED(uint8_t opcode), UNUSED(uint32_t fetchdat), UNUSED(uint32_t op_32), uint32_t op_pc)
+ropEMMS(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), UNUSED(uint32_t fetchdat), UNUSED(uint32_t op_32), uint32_t op_pc)
 {
     uop_MOV_IMM(ir, IREG_oldpc, cpu_state.oldpc);
     uop_CALL_FUNC_RESULT(ir, IREG_temp0, codegen_femms);
     uop_CMP_IMM_JZ(ir, IREG_temp0, 1, codegen_exit_rout);
 
     codegen_mmx_entered = 0;
-    codegen_fpu_entered = !(cpu_cur_status & CPU_STATUS_FPU_DISABLED);
+    codegen_fpu_entered = !(block->status & CPU_STATUS_FPU_DISABLED);
     return op_pc;
 }
 
