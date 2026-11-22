@@ -6,6 +6,7 @@
 #    include <86box/86box.h>
 #    include "cpu.h"
 #    include <86box/mem.h>
+#    include <86box/pic.h>
 #    include <86box/plat.h>
 
 #    include "codegen.h"
@@ -21,6 +22,7 @@
 #    include "x86seg_common.h"
 #    include "x86seg.h"
 #    include "x86_flags.h"
+#    include "386_common.h"
 
 #    if defined(__linux__) || defined(__APPLE__)
 #        include <sys/mman.h>
@@ -592,18 +594,53 @@ codegen_backend_init(void)
             single page (page_mask2 == 0), and integer flags (no FPU / dirty list).
          7. On hit: direct jump to block->data + block->direct_entry_pos.
          8. On miss / event / compile needed: falls back to codegen_handle_dispatch(). */
+    codegen_alloc_bytes(block, 1536);
     codegen_dispatch_stub = &block_write_data[block_pos];
 
-    int exit_disp          = (int) offsetof(cpu_state_t, exit_request) - 128;
-    int pc_disp            = (int) offsetof(cpu_state_t, pc) - 128;
-    int cs_base_disp       = (int) offsetof(cpu_state_t, seg_cs.base) - 128;
+    int exit_disp    = (int) offsetof(cpu_state_t, exit_request) - 128;
+    int abrt_disp    = (int) offsetof(cpu_state_t, abrt) - 128;
+    int flags_disp   = (int) offsetof(cpu_state_t, flags) - 128;
+    int pc_disp      = (int) offsetof(cpu_state_t, pc) - 128;
+    int cs_base_disp = (int) offsetof(cpu_state_t, seg_cs.base) - 128;
+    int cs_acc_disp  = (int) offsetof(cpu_state_t, seg_cs.access) - 128;
 
-    /* 1. Cycle & asynchronous event checks */
+    /* 1. Cycle & asynchronous event / state checks */
     host_x86_CMP32_REG_IMM(block, REG_R14, 0);
     uint32_t *miss_cycles = host_x86_JLE_long(block);
 
     host_x86_CMP32_BASE_OFFSET_IMM(block, REG_RBP, exit_disp, 0);
     uint32_t *miss_exit = host_x86_JNZ_long(block);
+
+    _Static_assert(offsetof(cpu_state_t, abrt) + 2 <= sizeof(cpu_state_t), "abrt read bounds");
+    host_x86_MOV16_REG_BASE_OFFSET(block, REG_AX, REG_RBP, abrt_disp);
+    host_x86_TEST32_REG_IMM(block, REG_EAX, 0xff);
+    uint32_t *miss_abrt = host_x86_JNZ_long(block);
+
+    host_x86_MOV16_REG_BASE_OFFSET(block, REG_AX, REG_RBP, flags_disp);
+    host_x86_TEST32_REG_IMM(block, REG_EAX, T_FLAG);
+    uint32_t *miss_tflag = host_x86_JNZ_long(block);
+    host_x86_TEST32_REG_IMM(block, REG_EAX, I_FLAG);
+    uint8_t *irq_disabled = host_x86_JZ_short(block);
+    host_x86_MOV64_REG_IMM(block, REG_R11, (uint64_t) (uintptr_t) &pic.int_pending);
+    host_x86_MOV16_REG_BASE_OFFSET(block, REG_AX, REG_R11, 0);
+    host_x86_TEST32_REG_IMM(block, REG_EAX, 0xff);
+    uint32_t *miss_irq = host_x86_JNZ_long(block);
+    *irq_disabled = (uint8_t) ((uintptr_t) &block_write_data[block_pos] - (uintptr_t) (irq_disabled + 1));
+
+    host_x86_MOV64_REG_IMM(block, REG_R11, (uint64_t) (uintptr_t) &cpu_is_halted);
+    host_x86_MOV32_REG_BASE_OFFSET(block, REG_EAX, REG_R11, 0);
+    host_x86_TEST32_REG(block, REG_EAX, REG_EAX);
+    uint32_t *miss_halted = host_x86_JNZ_long(block);
+
+    host_x86_MOV64_REG_IMM(block, REG_R11, (uint64_t) (uintptr_t) &cpu_end_block_after_ins);
+    host_x86_MOV32_REG_BASE_OFFSET(block, REG_EAX, REG_R11, 0);
+    host_x86_TEST32_REG(block, REG_EAX, REG_EAX);
+    uint32_t *miss_end_ins = host_x86_JNZ_long(block);
+
+    host_x86_MOV64_REG_IMM(block, REG_R11, (uint64_t) (uintptr_t) &cpu_flush_pending);
+    host_x86_MOV32_REG_BASE_OFFSET(block, REG_EAX, REG_R11, 0);
+    host_x86_TEST32_REG(block, REG_EAX, REG_EAX);
+    uint32_t *miss_flush = host_x86_JNZ_long(block);
 
     host_x86_CMP32_BASE_OFFSET_IMM(block, REG_RBP, last_block_nr_disp, 0);
     uint32_t *miss_last_block = host_x86_JNZ_long(block);
@@ -652,13 +689,16 @@ codegen_backend_init(void)
     *paged_done = (uint8_t) ((uintptr_t) &block_write_data[block_pos] - (uintptr_t) (paged_done + 1));
     host_x86_MOV32_REG_REG(block, REG_EAX, REG_EAX);
 
-    /* 5. Compute HASH(phys_addr) */
+    /* Guard against non-RAM / unexecutable memory mappings (matching codegen_handle_dispatch) */
     host_x86_MOV32_REG_REG(block, REG_ECX, REG_EAX);
-    host_x86_SHR32_IMM(block, REG_ECX, 12);
-    host_x86_XOR32_REG_REG(block, REG_ECX, REG_EAX);
-    host_x86_MOV32_REG_REG(block, REG_R8, REG_EAX);
-    host_x86_SHR32_IMM(block, REG_R8, 20);
-    host_x86_XOR32_REG_REG(block, REG_ECX, REG_R8);
+    host_x86_SHR32_IMM(block, REG_ECX, MEM_GRANULARITY_BITS);
+    host_x86_MOV64_REG_IMM(block, REG_R11, (uint64_t) (uintptr_t) _mem_exec);
+    host_x86_MOV64_REG_BASE_INDEX_SHIFT(block, REG_RCX, REG_R11, REG_RCX, 3);
+    host_x86_TEST64_REG(block, REG_RCX, REG_RCX);
+    uint32_t *miss_mem_exec = host_x86_JZ_long(block);
+
+    /* 5. Compute HASH(phys_addr): must match HASH(l) in codegen_backend_x86-64.h */
+    host_x86_MOV32_REG_REG(block, REG_ECX, REG_EAX);
     host_x86_AND32_REG_IMM(block, REG_ECX, HASH_MASK);
 
     /* 6. Probe codeblock_hash table */
@@ -690,15 +730,25 @@ codegen_backend_init(void)
     host_x86_CMP32_REG_REG(block, REG_ECX, REG_EAX);
     uint32_t *miss_phys = host_x86_JNZ_long(block);
 
+    /* Validate status matching C dispatcher semantics: exact match on CPU_STATUS_FLAGS,
+       superset match on monotonic CPU_STATUS_MASK bits ((block & cur) == cur). */
     host_x86_MOV16_REG_BASE_OFFSET(block, REG_CX, REG_R10, offsetof(codeblock_t, status));
     host_x86_MOV64_REG_IMM(block, REG_R11, (uint64_t) (uintptr_t) &cpu_cur_status);
     host_x86_MOV16_REG_BASE_OFFSET(block, REG_R8, REG_R11, 0);
-    host_x86_CMP16_REG_REG(block, REG_CX, REG_R8);
+    host_x86_MOV32_REG_REG(block, REG_R9, REG_ECX);
+    host_x86_XOR32_REG_REG(block, REG_ECX, REG_R8);
+    host_x86_TEST32_REG_IMM(block, REG_ECX, CPU_STATUS_FLAGS);
     uint32_t *miss_status = host_x86_JNZ_long(block);
+    host_x86_AND32_REG_REG(block, REG_R9, REG_R8);
+    host_x86_XOR32_REG_REG(block, REG_R9, REG_R8);
+    host_x86_TEST32_REG_IMM(block, REG_R9, CPU_STATUS_MASK);
+    uint32_t *miss_status2 = host_x86_JNZ_long(block);
 
+    /* Fast path expects page_mask2 == 0; out-of-line check validates same-page BYTE_MASK blocks. */
     host_x86_MOV64_REG_BASE_OFFSET(block, REG_RCX, REG_R10, offsetof(codeblock_t, page_mask2));
     host_x86_TEST64_REG(block, REG_RCX, REG_RCX);
-    uint32_t *miss_pm2 = host_x86_JNZ_long(block);
+    uint32_t *pm2_slow_check = host_x86_JNZ_long(block);
+    uint8_t  *pm2_resume     = &block_write_data[block_pos];
 
     host_x86_MOV64_REG_BASE_OFFSET(block, REG_RCX, REG_R10, offsetof(codeblock_t, dirty_mask));
     host_x86_MOV64_REG_BASE_OFFSET(block, REG_RCX, REG_RCX, 0);
@@ -708,35 +758,79 @@ codegen_backend_init(void)
 
     host_x86_MOV16_REG_BASE_OFFSET(block, REG_CX, REG_R10, offsetof(codeblock_t, flags));
     host_x86_MOVZX_REG_32_16(block, REG_ECX, REG_CX);
-    host_x86_TEST32_REG_IMM(block, REG_ECX, CODEBLOCK_STATIC_TOP | CODEBLOCK_IN_DIRTY_LIST | CODEBLOCK_BYTE_MASK | CODEBLOCK_HAS_FPU);
+    host_x86_TEST32_REG_IMM(block, REG_ECX, CODEBLOCK_STATIC_TOP | CODEBLOCK_IN_DIRTY_LIST | CODEBLOCK_HAS_FPU);
     uint32_t *miss_flags1 = host_x86_JNZ_long(block);
     host_x86_TEST32_REG_IMM(block, REG_ECX, CODEBLOCK_WAS_RECOMPILED);
     uint32_t *miss_flags2 = host_x86_JZ_long(block);
+    _Static_assert(offsetof(codeblock_t, dirty_list_recompile_hits) == offsetof(codeblock_t, ins) + 3,
+                   "dirty_list_recompile_hits byte offset assumption");
+    host_x86_MOV32_REG_BASE_OFFSET(block, REG_ECX, REG_R10, offsetof(codeblock_t, ins));
+    host_x86_TEST32_REG_IMM(block, REG_ECX, 0xff000000u);
+    uint32_t *miss_flags1_bm = host_x86_JNZ_long(block);
 
-    /* Fast-path Hit: jump directly to block->data[block->direct_entry_pos] */
+    /* Fast-path Hit: sync oldcpl and jump directly to block->data[block->direct_entry_pos] */
+    host_x86_MOV16_REG_BASE_OFFSET(block, REG_CX, REG_RBP, cs_acc_disp);
+    host_x86_SHR32_IMM(block, REG_ECX, 5);
+    host_x86_AND32_REG_IMM(block, REG_ECX, 3);
+    host_x86_MOV64_REG_IMM(block, REG_R11, (uint64_t) (uintptr_t) &oldcpl);
+    host_x86_MOV32_BASE_OFFSET_REG(block, REG_R11, 0, REG_ECX);
+
     host_x86_MOV64_REG_BASE_OFFSET(block, REG_RAX, REG_R10, offsetof(codeblock_t, data));
     host_x86_MOV16_REG_BASE_OFFSET(block, REG_CX, REG_R10, offsetof(codeblock_t, direct_entry_pos));
     host_x86_MOVZX_REG_32_16(block, REG_ECX, REG_CX);
     host_x86_ADD64_REG_REG(block, REG_RAX, REG_RCX);
     host_x86_JMP_REG(block, REG_RAX);
 
-    /* Slow-path Miss / Fallback */
+    /* Out-of-line validator for page_mask2 != 0 (e.g. BYTE_MASK blocks crossing a 64B cache line
+       within the same 4KB page, matching codegen_handle_dispatch() semantics). */
+    patch_disp32(pm2_slow_check, &block_write_data[block_pos]);
+    host_x86_MOV32_REG_BASE_OFFSET(block, REG_R8, REG_R10, offsetof(codeblock_t, phys_2));
+    host_x86_XOR32_REG_REG(block, REG_R8, REG_EAX);
+    host_x86_TEST32_REG_IMM(block, REG_R8, 0xfffff000u);
+    uint32_t *miss_pm2_cross = host_x86_JNZ_long(block);
+    host_x86_MOV64_REG_BASE_OFFSET(block, REG_R8, REG_R10, offsetof(codeblock_t, dirty_mask2));
+    host_x86_TEST64_REG(block, REG_R8, REG_R8);
+    uint32_t *miss_pm2_null = host_x86_JZ_long(block);
+    host_x86_MOV64_REG_BASE_OFFSET(block, REG_R8, REG_R8, 0);
+    host_x86_TEST64_REG(block, REG_RCX, REG_R8);
+    uint32_t *miss_pm2 = host_x86_JNZ_long(block);
+    host_x86_JMP(block, pm2_resume);
+
+    /* Slow-path Miss / Fallback: record cold branch reason before entering C */
+    uint32_t *miss_ptrs[STUB_MISS_COUNT] = {
+        miss_cycles, miss_exit, miss_last_block, miss_cwp, miss_prof,
+        miss_tlb, miss_valid, miss_pc, miss_cs, miss_phys,
+        miss_status, miss_pm2, miss_dirty, miss_flags1, miss_flags2
+    };
+    uint32_t *to_dispatch_slow[STUB_MISS_COUNT];
+    for (int i = 0; i < STUB_MISS_COUNT; i++) {
+        patch_disp32(miss_ptrs[i], &block_write_data[block_pos]);
+        if (i == STUB_MISS_EXIT) {
+            patch_disp32(miss_abrt, &block_write_data[block_pos]);
+            patch_disp32(miss_tflag, &block_write_data[block_pos]);
+            patch_disp32(miss_irq, &block_write_data[block_pos]);
+            patch_disp32(miss_halted, &block_write_data[block_pos]);
+            patch_disp32(miss_end_ins, &block_write_data[block_pos]);
+            patch_disp32(miss_flush, &block_write_data[block_pos]);
+            patch_disp32(miss_mem_exec, &block_write_data[block_pos]);
+        } else if (i == STUB_MISS_STATUS)
+            patch_disp32(miss_status2, &block_write_data[block_pos]);
+        else if (i == STUB_MISS_PM2) {
+            patch_disp32(miss_pm2_cross, &block_write_data[block_pos]);
+            patch_disp32(miss_pm2_null, &block_write_data[block_pos]);
+        } else if (i == STUB_MISS_FLAGS1) {
+            patch_disp32(miss_flags1_bm, &block_write_data[block_pos]);
+        }
+        host_x86_MOV32_REG_IMM(block, REG_ECX, (uint32_t) i);
+        to_dispatch_slow[i] = host_x86_JMP_long(block);
+    }
+
     uint8_t *dispatch_slow = &block_write_data[block_pos];
-    patch_disp32(miss_cycles, dispatch_slow);
-    patch_disp32(miss_exit, dispatch_slow);
-    patch_disp32(miss_last_block, dispatch_slow);
-    patch_disp32(miss_cwp, dispatch_slow);
-    patch_disp32(miss_prof, dispatch_slow);
-    patch_disp32(miss_tlb, dispatch_slow);
-    patch_disp32(miss_valid, dispatch_slow);
-    patch_disp32(miss_pc, dispatch_slow);
-    patch_disp32(miss_cs, dispatch_slow);
-    patch_disp32(miss_phys, dispatch_slow);
-    patch_disp32(miss_status, dispatch_slow);
-    patch_disp32(miss_pm2, dispatch_slow);
-    patch_disp32(miss_dirty, dispatch_slow);
-    patch_disp32(miss_flags1, dispatch_slow);
-    patch_disp32(miss_flags2, dispatch_slow);
+    for (int i = 0; i < STUB_MISS_COUNT; i++)
+        patch_disp32(to_dispatch_slow[i], dispatch_slow);
+
+    host_x86_MOV64_REG_IMM(block, REG_R11, (uint64_t) (uintptr_t) &codegen_stub_miss_reason);
+    host_x86_MOV32_BASE_OFFSET_REG(block, REG_R11, 0, REG_ECX);
 
 #ifdef _WIN64
     host_x86_SUB64_REG_IMM(block, REG_RSP, 0x20);
@@ -762,6 +856,7 @@ codegen_backend_init(void)
        Saves host callee-saved registers, sets up host stack frame, sets RBP to cpu_state+128
        and R12 to readlookup2, then jumps directly to the target block's direct_entry_pos.
        When any block executes codegen_exit_rout, it unwinds this frame and returns to C. */
+    codegen_alloc_bytes(block, 256);
     codegen_enter_jit = (void (*)(void *)) &block_write_data[block_pos];
     host_x86_PUSH(block, REG_RBX);
     host_x86_PUSH(block, REG_RBP);
