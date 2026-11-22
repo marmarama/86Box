@@ -85,7 +85,7 @@ typedef struct codeblock_link_t {
     uint32_t  target_pc;          /* Guest PC of target (or BLOCK_PC_INVALID) */
     uint32_t *jmp_disp_ptr;      /* Pointer to 32-bit displacement in host JMP */
     void     *unlinked_target;   /* Pointer to unlinked stub code */
-    uint16_t  target_block;      /* Block index of target, or BLOCK_INVALID */
+    uint32_t  target_block;      /* Block index of target, or BLOCK_INVALID */
     uint32_t  prev_link;         /* Previous in target's incoming link list (encoded) */
     uint32_t  next_link;         /* Next in target's incoming link list (encoded) */
 } codeblock_link_t;
@@ -120,7 +120,7 @@ typedef struct codeblock_t {
 
     /*Pointers for codeblock tree, used to search for blocks when hash lookup
       fails.*/
-    uint16_t parent, left, right;
+    uint32_t parent, left, right;
 
     uint8_t *data;
 
@@ -130,8 +130,8 @@ typedef struct codeblock_t {
     /*Previous and next pointers, for the codeblock list associated with
       each physical page. Two sets of pointers, as a codeblock can be
       present in two pages.*/
-    uint16_t prev, next;
-    uint16_t prev_2, next_2;
+    uint32_t prev, next;
+    uint32_t prev_2, next_2;
 
     /*First mem_block_t used by this block. Any subsequent mem_block_ts
       will be in the list starting at head_mem_block->next.*/
@@ -140,7 +140,7 @@ typedef struct codeblock_t {
 
 extern codeblock_t *codeblock;
 
-extern uint16_t *codeblock_hash;
+extern uint32_t *codeblock_hash;
 
 extern uint8_t *block_write_data;
 
@@ -237,7 +237,7 @@ codeblock_tree_add(codeblock_t *new_block)
 static inline void
 codeblock_tree_delete(codeblock_t *block)
 {
-    uint16_t     parent_nr = block->parent;
+    uint32_t     parent_nr = block->parent;
     codeblock_t *parent;
 
     if (block->parent)
@@ -250,7 +250,7 @@ codeblock_tree_delete(codeblock_t *block)
         if (!parent)
             pages[block->phys >> 12].head = BLOCK_INVALID;
         else {
-            uint16_t block_nr = get_block_nr(block);
+            uint32_t block_nr = get_block_nr(block);
 
             if (parent->left == block_nr)
                 parent->left = BLOCK_INVALID;
@@ -264,7 +264,7 @@ codeblock_tree_delete(codeblock_t *block)
             pages[block->phys >> 12].head                   = block->right;
             codeblock[pages[block->phys >> 12].head].parent = BLOCK_INVALID;
         } else {
-            uint16_t block_nr = get_block_nr(block);
+            uint32_t block_nr = get_block_nr(block);
 
             if (parent->left == block_nr) {
                 parent->left                   = block->right;
@@ -282,7 +282,7 @@ codeblock_tree_delete(codeblock_t *block)
             pages[block->phys >> 12].head                   = block->left;
             codeblock[pages[block->phys >> 12].head].parent = BLOCK_INVALID;
         } else {
-            uint16_t block_nr = get_block_nr(block);
+            uint32_t block_nr = get_block_nr(block);
 
             if (parent->left == block_nr) {
                 parent->left                   = block->left;
@@ -299,7 +299,7 @@ codeblock_tree_delete(codeblock_t *block)
         codeblock_t *lowest = &codeblock[block->right];
         codeblock_t *highest;
         codeblock_t *old_parent;
-        uint16_t     lowest_nr;
+        uint32_t     lowest_nr;
 
         while (lowest->left)
             lowest = &codeblock[lowest->left];
@@ -311,7 +311,7 @@ codeblock_tree_delete(codeblock_t *block)
         if (!parent_nr)
             pages[block->phys >> 12].head = lowest_nr;
         else {
-            uint16_t block_nr = get_block_nr(block);
+            uint32_t block_nr = get_block_nr(block);
 
             if (parent->left == block_nr)
                 parent->left = lowest_nr;
@@ -379,7 +379,7 @@ extern void codegen_block_end(void);
 extern void codegen_delete_block(codeblock_t *block);
 extern void codegen_generate_call(uint8_t opcode, OpFn op, uint32_t fetchdat, uint32_t new_pc, uint32_t old_pc);
 extern void codegen_generate_seg_restore(void);
-extern void dynarec_link_previous_block(codeblock_t *dst_block, uint16_t prev_block_nr, int prev_exit_idx);
+extern void dynarec_link_previous_block(codeblock_t *dst_block, uint32_t prev_block_nr, int prev_exit_idx);
 extern void codegen_set_op32(void);
 extern void codegen_flush(void);
 extern void codegen_check_flush(struct page_t *page, uint64_t mask, uint32_t phys_addr);

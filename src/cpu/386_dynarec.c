@@ -962,7 +962,7 @@ dyn_verify_finish(void)
 }
 
 void
-dynarec_link_previous_block(codeblock_t *dst_block, uint16_t prev_block_nr, int prev_exit_idx)
+dynarec_link_previous_block(codeblock_t *dst_block, uint32_t prev_block_nr, int prev_exit_idx)
 {
     dyn_verify_init();
     if (dyn_verify_enabled)
@@ -1003,7 +1003,7 @@ exec386_dynarec_dyn(void)
     if (codegen_code_write_pending)
         codegen_flush_code_writes();
     codegen_stats.exec_dyn_calls++;
-    uint16_t prev_block_nr = cpu_state.last_block_nr;
+    uint32_t prev_block_nr = cpu_state.last_block_nr;
     int      prev_exit_idx = cpu_state.last_exit_idx;
     cpu_state.last_block_nr = 0;
     uint64_t t_dispatch_start = 0;

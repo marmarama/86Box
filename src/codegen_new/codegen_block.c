@@ -72,7 +72,7 @@ static int      last_ssegs;
 uint32_t instr_counts[256 * 256];
 #endif
 
-static uint16_t block_free_list;
+static uint32_t block_free_list;
 static void     delete_block(codeblock_t *block);
 static void     delete_dirty_block(codeblock_t *block);
 
@@ -82,8 +82,8 @@ static void     delete_dirty_block(codeblock_t *block);
 
   The size of this list is limited to DIRTY_LIST_MAX_SIZE blocks. When this is
   exceeded the oldest entry will be moved to the free list.*/
-static uint16_t block_dirty_list_head;
-static uint16_t block_dirty_list_tail;
+static uint32_t block_dirty_list_head;
+static uint32_t block_dirty_list_tail;
 static int      dirty_list_size = 0;
 #define DIRTY_LIST_MAX_SIZE 64
 
@@ -316,7 +316,7 @@ codegen_reset(void)
     }
 
     memset(codeblock, 0, BLOCK_SIZE * sizeof(codeblock_t));
-    memset(codeblock_hash, 0, HASH_SIZE * sizeof(uint16_t));
+    memset(codeblock_hash, 0, HASH_SIZE * sizeof(*codeblock_hash));
     mem_reset_page_blocks();
 
     block_free_list = 0;
@@ -359,8 +359,8 @@ dump_block(void)
 static void
 add_to_block_list(codeblock_t *block)
 {
-    uint16_t block_prev_nr = pages[block->phys >> 12].block;
-    uint16_t block_nr      = get_block_nr(block);
+    uint32_t block_prev_nr = pages[block->phys >> 12].block;
+    uint32_t block_nr      = get_block_nr(block);
 
 #ifndef RELEASE_BUILD
     if (!block->page_mask)
@@ -448,19 +448,19 @@ get_link_by_id(uint32_t link_id)
     if (link_id == LINK_NONE)
         return NULL;
     uint32_t val = link_id - 1;
-    uint16_t block_nr = val >> 1;
+    uint32_t block_nr = val >> 1;
     int exit_idx = val & 1;
     return &codeblock[block_nr].links[exit_idx];
 }
 
 static inline uint32_t
-encode_link_id(uint16_t block_nr, int exit_idx)
+encode_link_id(uint32_t block_nr, int exit_idx)
 {
-    return (((uint32_t) block_nr << 1) | (exit_idx & 1)) + 1;
+    return ((block_nr << 1) | (exit_idx & 1)) + 1;
 }
 
 static void
-codegen_remove_from_incoming_list(codeblock_t *dst_block, uint16_t src_block_nr, int exit_idx)
+codegen_remove_from_incoming_list(codeblock_t *dst_block, uint32_t src_block_nr, int exit_idx)
 {
     codeblock_t *src_block = &codeblock[src_block_nr];
     codeblock_link_t *link = &src_block->links[exit_idx];
@@ -504,7 +504,7 @@ codegen_link_read_env(void)
         pclog("Block linking policy: mask=0x%x limit=%u\n", codegen_link_mask, codegen_link_limit);
 }
 
-_Static_assert(BLOCK_SIZE <= 65536, "prev_block_nr and link ID encoding require BLOCK_SIZE <= 65536");
+_Static_assert(BLOCK_SIZE <= (1u << 30), "link ID encoding requires BLOCK_SIZE <= 2^30");
 
 /* Returns non-zero if the policy permits linking this exit to dst_block. */
 static int
@@ -683,7 +683,7 @@ codegen_link_exit(codeblock_t *src_block, int exit_idx, codeblock_t *dst_block)
     patch_jmp_disp(link->jmp_disp_ptr, target_code);
 
     /* Record target block. */
-    uint16_t src_block_nr = get_block_nr(src_block);
+    uint32_t src_block_nr = get_block_nr(src_block);
     link->target_block = get_block_nr(dst_block);
     if (src_block->exit_type == BLOCK_EXIT_RET)
         link->target_pc = (src_block->status & CPU_STATUS_USE32) ?
@@ -716,7 +716,7 @@ codegen_unlink_block(codeblock_t *block)
     while (block->first_incoming_link != LINK_NONE) {
         uint32_t link_id = block->first_incoming_link;
         uint32_t val = link_id - 1;
-        uint16_t pred_block_nr = val >> 1;
+        uint32_t pred_block_nr = val >> 1;
         int pred_exit_idx = val & 1;
         codeblock_t *pred_block = &codeblock[pred_block_nr];
         codeblock_link_t *link = &pred_block->links[pred_exit_idx];
@@ -839,11 +839,11 @@ codegen_delete_block(codeblock_t *block)
 void
 codegen_delete_random_block(int required_mem_block)
 {
-    static int evict_probe = 0;
-    int block_nr = evict_probe & BLOCK_MASK;
+    static uint32_t evict_probe = 0;
+    uint32_t block_nr = evict_probe & BLOCK_MASK;
 
     while (1) {
-        if (block_nr && block_nr != block_current) {
+        if (block_nr && block_nr != (uint32_t) block_current) {
             codeblock_t *block = &codeblock[block_nr];
 
             if (block->valid && (!required_mem_block || block->head_mem_block)) {
@@ -860,12 +860,12 @@ codegen_delete_random_block(int required_mem_block)
 void
 codegen_check_flush(page_t *page, UNUSED(uint64_t mask), UNUSED(uint32_t phys_addr))
 {
-    uint16_t block_nr               = page->block;
+    uint32_t block_nr               = page->block;
     int      remove_from_evict_list = 0;
 
     while (block_nr) {
         codeblock_t *block      = &codeblock[block_nr];
-        uint16_t     next_block = block->next;
+        uint32_t     next_block = block->next;
 
         if (*block->dirty_mask & block->page_mask) {
             if (block->flags & CODEBLOCK_BYTE_MASK)
@@ -885,7 +885,7 @@ codegen_check_flush(page_t *page, UNUSED(uint64_t mask), UNUSED(uint32_t phys_ad
 
     while (block_nr) {
         codeblock_t *block      = &codeblock[block_nr];
-        uint16_t     next_block = block->next_2;
+        uint32_t     next_block = block->next_2;
 
         if (*block->dirty_mask2 & block->page_mask2) {
             if (block->flags & CODEBLOCK_BYTE_MASK)
@@ -1356,7 +1356,7 @@ void *
 codegen_handle_dispatch(void)
 {
     uint32_t miss_reason   = codegen_stub_miss_reason;
-    uint16_t prev_block_nr = cpu_state.last_block_nr;
+    uint32_t prev_block_nr = cpu_state.last_block_nr;
     int      prev_exit_idx = cpu_state.last_exit_idx;
     cpu_state.last_block_nr = 0;
 

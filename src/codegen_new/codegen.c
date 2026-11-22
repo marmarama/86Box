@@ -51,7 +51,7 @@ int has_ea;
 extern uint32_t codegen_endpc;
 
 codeblock_t *codeblock;
-uint16_t    *codeblock_hash;
+uint32_t    *codeblock_hash;
 
 void (*codegen_timing_start)(void);
 void (*codegen_timing_prefix)(uint8_t prefix, uint32_t fetchdat);

@@ -79,7 +79,7 @@ typedef struct mem_block_t {
     uint32_t offset; /*Offset into mem_block_alloc*/
     uint32_t next;
     uint32_t tail;
-    uint16_t code_block;
+    uint32_t code_block;
 } mem_block_t;
 
 static mem_block_t mem_blocks[MEM_BLOCK_NR];
@@ -132,7 +132,8 @@ codegen_allocator_allocate(mem_block_t *parent, int code_block)
         if (mem_code_block_head == mem_code_block_tail) {
             fatal("Out of memory blocks!\n");
         } else {
-            mem_code_block_t* mem_code_block = mem_code_block_head;
+            int               freed          = 0;
+            mem_code_block_t *mem_code_block = mem_code_block_head;
             while (mem_code_block) {
                 /* Capture next before deleting: codegen_delete_block() frees
                    this node via remove_from_block_list(), which nulls its
@@ -141,6 +142,8 @@ codegen_allocator_allocate(mem_block_t *parent, int code_block)
                 if (code_block != mem_code_block->number) {
                     codegen_stats.evictions_overflow++;
                     codegen_delete_block(&codeblock[mem_code_block->number]);
+                    if (++freed >= 4096 && mem_block_free_list)
+                        break;
                 }
                 mem_code_block = next;
             }

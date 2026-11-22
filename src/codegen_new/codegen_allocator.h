@@ -18,7 +18,11 @@
   +/- 2GB. It was 32 MB on ARMv7 before we removed it*/
 
 #ifndef MEM_BLOCK_NR
-#define MEM_BLOCK_NR 131072
+#    if defined(__aarch64__) || defined(_M_ARM64) || defined(__loongarch_lp64)
+#        define MEM_BLOCK_NR 131072
+#    else
+#        define MEM_BLOCK_NR 262144
+#    endif
 #endif
 
 

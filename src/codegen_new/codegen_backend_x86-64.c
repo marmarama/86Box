@@ -470,12 +470,12 @@ codegen_backend_init(void)
     uint8_t      large_hash = 0;
 
     codeblock      = plat_mmap(BLOCK_SIZE * sizeof(codeblock_t), 0, &large_block);
-    codeblock_hash = plat_mmap(HASH_SIZE * sizeof(codeblock_t *), 0, &large_hash);
+    codeblock_hash = plat_mmap(HASH_SIZE * sizeof(*codeblock_hash), 0, &large_hash);
 
     if (large_block)
         pclog("Allocated %" PRIu64 " bytes of large pages for codeblock pointers\n", (uint64_t) (BLOCK_SIZE * sizeof(codeblock_t)));
     if (large_hash)
-        pclog("Allocated %" PRIu64 " bytes of large pages for codeblock hashes\n", (uint64_t) (HASH_SIZE * sizeof(codeblock_t *)));
+        pclog("Allocated %" PRIu64 " bytes of large pages for codeblock hashes\n", (uint64_t) (HASH_SIZE * sizeof(*codeblock_hash)));
 
     for (c = 0; c < BLOCK_SIZE; c++)
         codeblock[c].valid = 0;
@@ -701,11 +701,11 @@ codegen_backend_init(void)
     host_x86_MOV32_REG_REG(block, REG_ECX, REG_EAX);
     host_x86_AND32_REG_IMM(block, REG_ECX, HASH_MASK);
 
-    /* 6. Probe codeblock_hash table */
+    /* 6. Probe codeblock_hash table (uint32_t entries) */
     host_x86_MOV64_REG_IMM(block, REG_R11, (uint64_t) (uintptr_t) &codeblock_hash);
     host_x86_MOV64_REG_BASE_OFFSET(block, REG_R11, REG_R11, 0);
-    host_x86_ADD32_REG_REG(block, REG_ECX, REG_ECX);
-    host_x86_MOVZX_BASE_INDEX_32_16(block, REG_ECX, REG_R11, REG_ECX);
+    host_x86_SHL32_IMM(block, REG_ECX, 2);
+    host_x86_MOV32_REG_BASE_INDEX(block, REG_ECX, REG_R11, REG_ECX);
 
     /* 7. Load target codeblock */
     host_x86_MOV64_REG_IMM(block, REG_R10, (uint64_t) (uintptr_t) &codeblock);
