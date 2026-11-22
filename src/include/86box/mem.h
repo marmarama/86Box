@@ -437,6 +437,10 @@ extern int mem_addr_is_ram(uint32_t addr);
 extern void mem_read_cache_line(uint32_t addr, uint32_t *data);
 
 extern uint64_t mmutranslate_noabrt(uint32_t addr, int rw);
+extern uint64_t mmutranslate_read_noabrt_accessed(uint32_t addr);
+extern uint64_t mem_tlb_flush_full;
+extern uint64_t mem_tlb_flush_cpl;
+extern uint64_t mem_tlb_read_evicts;
 
 extern void mem_invalidate_range(uint32_t start_addr, uint32_t end_addr);
 
@@ -451,6 +455,7 @@ extern void flushmmucache(void);
 extern void flushmmucache_write(void);
 extern void flushmmucache_pc(void);
 extern void flushmmucache_nopc(void);
+extern void flushmmucache_cpl(void);
 
 extern void mem_debug_check_addr(uint32_t addr, int write);
 

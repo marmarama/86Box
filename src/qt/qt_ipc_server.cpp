@@ -614,6 +614,10 @@ IPCServer::handleDynarecGetStats(const QJsonObject &params, QString &errorMsg)
     stats[QStringLiteral("c_dispatch_miss_state")]       = static_cast<qint64>(codegen_stats.c_dispatch_miss_state);
     stats[QStringLiteral("c_dispatch_miss_tlb")]         = static_cast<qint64>(codegen_stats.c_dispatch_miss_tlb);
     stats[QStringLiteral("c_dispatch_miss_dev_mem")]     = static_cast<qint64>(codegen_stats.c_dispatch_miss_dev_mem);
+    stats[QStringLiteral("c_dispatch_tlb_nonram")]       = static_cast<qint64>(codegen_stats.c_dispatch_tlb_nonram);
+    stats[QStringLiteral("mem_tlb_flush_full")]          = static_cast<qint64>(mem_tlb_flush_full);
+    stats[QStringLiteral("mem_tlb_flush_cpl")]           = static_cast<qint64>(mem_tlb_flush_cpl);
+    stats[QStringLiteral("mem_tlb_read_evicts")]         = static_cast<qint64>(mem_tlb_read_evicts);
     stats[QStringLiteral("jit_event_entries")]           = static_cast<qint64>(codegen_stats.jit_event_entries);
     stats[QStringLiteral("jit_event_replenished")]       = static_cast<qint64>(codegen_stats.jit_event_replenished);
     stats[QStringLiteral("jit_event_exited")]            = static_cast<qint64>(codegen_stats.jit_event_exited);

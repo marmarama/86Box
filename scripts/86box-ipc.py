@@ -266,6 +266,10 @@ def cmd_dynarec_stats(client, args):
         f"tlb={s.get('c_dispatch_miss_tlb', 0)} dev={s.get('c_dispatch_miss_dev_mem', 0)}])"
     )
     print(
+        f"  TLB Diag    : tlb_nonram={s.get('c_dispatch_tlb_nonram', 0)} flush_full={s.get('mem_tlb_flush_full', 0)} "
+        f"flush_cpl={s.get('mem_tlb_flush_cpl', 0)} read_evicts={s.get('mem_tlb_read_evicts', 0)}"
+    )
+    print(
         f"  Events/Cold : jit_events={s.get('jit_event_entries', 0)} (repl={s.get('jit_event_replenished', 0)} "
         f"exit={s.get('jit_event_exited', 0)}) | slow_loads={s.get('slow_mem_loads', 0)} "
         f"slow_stores={s.get('slow_mem_stores', 0)} interp_compiled={s.get('interp_fallback_compiled', 0)} "

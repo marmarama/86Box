@@ -302,7 +302,10 @@ void
 codegen_stats_reset(void)
 {
     memset(&codegen_stats, 0, sizeof(codegen_stats));
-    codegen_stats.start_ns = plat_get_time_ns();
+    mem_tlb_flush_full       = 0;
+    mem_tlb_flush_cpl        = 0;
+    mem_tlb_read_evicts      = 0;
+    codegen_stats.start_ns   = plat_get_time_ns();
 }
 
 void
@@ -496,7 +499,7 @@ codegen_stats_dump_report(FILE *fp)
             (unsigned long long) codegen_stats.exec_dyn_calls,
             (unsigned long long) codegen_stats.exec_dyn_hits,
             (unsigned long long) codegen_stats.exec_dyn_dev_interp);
-    fprintf(fp, "  c_dispatch (stub misses): entries=%llu hits=%llu (tree=%llu) misses=%llu [event=%llu state=%llu tlb=%llu dev=%llu]\n",
+    fprintf(fp, "  c_dispatch (stub misses): entries=%llu hits=%llu (tree=%llu) misses=%llu [event=%llu state=%llu tlb=%llu dev=%llu] (tlb_nonram=%llu flush_full=%llu flush_cpl=%llu tlb_evict=%llu)\n",
             (unsigned long long) codegen_stats.c_dispatch_entries,
             (unsigned long long) codegen_stats.c_dispatch_hits,
             (unsigned long long) codegen_stats.c_dispatch_tree_hits,
@@ -504,7 +507,11 @@ codegen_stats_dump_report(FILE *fp)
             (unsigned long long) codegen_stats.c_dispatch_miss_event,
             (unsigned long long) codegen_stats.c_dispatch_miss_state,
             (unsigned long long) codegen_stats.c_dispatch_miss_tlb,
-            (unsigned long long) codegen_stats.c_dispatch_miss_dev_mem);
+            (unsigned long long) codegen_stats.c_dispatch_miss_dev_mem,
+            (unsigned long long) codegen_stats.c_dispatch_tlb_nonram,
+            (unsigned long long) mem_tlb_flush_full,
+            (unsigned long long) mem_tlb_flush_cpl,
+            (unsigned long long) mem_tlb_read_evicts);
     fprintf(fp, "  jit_events: entries=%llu replenished=%llu exited_to_c=%llu\n",
             (unsigned long long) codegen_stats.jit_event_entries,
             (unsigned long long) codegen_stats.jit_event_replenished,
@@ -617,6 +624,10 @@ codegen_stats_write_json(const char *path)
     fprintf(fp, "  \"c_dispatch_miss_state\": %llu,\n", (unsigned long long) codegen_stats.c_dispatch_miss_state);
     fprintf(fp, "  \"c_dispatch_miss_tlb\": %llu,\n", (unsigned long long) codegen_stats.c_dispatch_miss_tlb);
     fprintf(fp, "  \"c_dispatch_miss_dev_mem\": %llu,\n", (unsigned long long) codegen_stats.c_dispatch_miss_dev_mem);
+    fprintf(fp, "  \"c_dispatch_tlb_nonram\": %llu,\n", (unsigned long long) codegen_stats.c_dispatch_tlb_nonram);
+    fprintf(fp, "  \"mem_tlb_flush_full\": %llu,\n", (unsigned long long) mem_tlb_flush_full);
+    fprintf(fp, "  \"mem_tlb_flush_cpl\": %llu,\n", (unsigned long long) mem_tlb_flush_cpl);
+    fprintf(fp, "  \"mem_tlb_read_evicts\": %llu,\n", (unsigned long long) mem_tlb_read_evicts);
     fprintf(fp, "  \"jit_event_entries\": %llu,\n", (unsigned long long) codegen_stats.jit_event_entries);
     fprintf(fp, "  \"jit_event_replenished\": %llu,\n", (unsigned long long) codegen_stats.jit_event_replenished);
     fprintf(fp, "  \"jit_event_exited\": %llu,\n", (unsigned long long) codegen_stats.jit_event_exited);

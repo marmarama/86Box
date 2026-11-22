@@ -99,6 +99,19 @@ uintptr_t  old_rl2;
 int        writelnext;
 int        writelookup[256];
 
+static uint8_t  readlookup_is_supv[512];
+static uint16_t readlookup_supv_slots[512];
+static int      readlookup_supv_count = 0;
+
+static uint8_t  writelookup_is_supv[256];
+static uint16_t writelookup_supv_slots[256];
+static int      writelookup_supv_count = 0;
+
+static uint32_t mmu_last_read_vpage  = 0xffffffff;
+static uint8_t  mmu_last_read_user   = 0;
+static uint32_t mmu_last_write_vpage = 0xffffffff;
+static uint8_t  mmu_last_write_user  = 0;
+
 /* The lookup tables. */
 page_t *page_lookup[1048576] = { 0 };
 uintptr_t readlookup2[2097152] = { 0 };
@@ -122,6 +135,9 @@ int mem_a20_chipset = 0;
 int mem_a20_state   = 0;
 
 int mmuflush        = 0;
+uint64_t mem_tlb_flush_full  = 0;
+uint64_t mem_tlb_flush_cpl   = 0;
+uint64_t mem_tlb_read_evicts = 0;
 int is_compare      = 0;
 int vram_writelookup_active = 0;
 int mem_verify_force_slow = 0;
@@ -266,6 +282,12 @@ resetreadlookup(void)
     pccache      = 0xffffffff;
     high_page    = 0;
     vram_writelookup_active = 0;
+    memset(readlookup_is_supv, 0, sizeof(readlookup_is_supv));
+    memset(writelookup_is_supv, 0, sizeof(writelookup_is_supv));
+    readlookup_supv_count  = 0;
+    writelookup_supv_count = 0;
+    mmu_last_read_vpage    = 0xffffffff;
+    mmu_last_write_vpage   = 0xffffffff;
 }
 
 void
@@ -283,7 +305,14 @@ flushmmucache(void)
             writelookup[c]               = 0xffffffff;
         }
     }
+    memset(readlookup_is_supv, 0, sizeof(readlookup_is_supv));
+    memset(writelookup_is_supv, 0, sizeof(writelookup_is_supv));
+    readlookup_supv_count  = 0;
+    writelookup_supv_count = 0;
+    mmu_last_read_vpage    = 0xffffffff;
+    mmu_last_write_vpage   = 0xffffffff;
     mmuflush++;
+    mem_tlb_flush_full++;
     vram_writelookup_active = 0;
 
     pccache  = (uint32_t) 0xffffffff;
@@ -304,6 +333,9 @@ flushmmucache_write(void)
             writelookup[c]               = 0xffffffff;
         }
     }
+    memset(writelookup_is_supv, 0, sizeof(writelookup_is_supv));
+    writelookup_supv_count = 0;
+    mmu_last_write_vpage   = 0xffffffff;
     mmuflush++;
     vram_writelookup_active = 0;
 }
@@ -336,7 +368,48 @@ flushmmucache_nopc(void)
             writelookup[c]               = 0xffffffff;
         }
     }
+    memset(readlookup_is_supv, 0, sizeof(readlookup_is_supv));
+    memset(writelookup_is_supv, 0, sizeof(writelookup_is_supv));
+    readlookup_supv_count  = 0;
+    writelookup_supv_count = 0;
+    mmu_last_read_vpage    = 0xffffffff;
+    mmu_last_write_vpage   = 0xffffffff;
     vram_writelookup_active = 0;
+}
+
+void
+flushmmucache_cpl(void)
+{
+    /* Only evict supervisor-only / non-user-writable translations when entering CPL 3;
+       pages with U/S=1 (and R/W=1 for writes) remain valid across privilege switches. */
+    for (int i = 0; i < readlookup_supv_count; i++) {
+        int slot = readlookup_supv_slots[i];
+        if (readlookup_is_supv[slot]) {
+            if (readlookup[slot] != (int) 0xffffffff) {
+                readlookup2[readlookup[slot]]           = LOOKUP_INV;
+                readlookup2[readlookup[slot] | 1048576] = LOOKUP_INV;
+                readlookup[slot]                        = 0xffffffff;
+            }
+            readlookup_is_supv[slot] = 0;
+        }
+    }
+    readlookup_supv_count = 0;
+
+    for (int i = 0; i < writelookup_supv_count; i++) {
+        int slot = writelookup_supv_slots[i];
+        if (writelookup_is_supv[slot]) {
+            if (writelookup[slot] != (int) 0xffffffff) {
+                page_lookup[writelookup[slot]]  = NULL;
+                writelookup2[writelookup[slot]] = LOOKUP_INV;
+                writelookup[slot]               = 0xffffffff;
+            }
+            writelookup_is_supv[slot] = 0;
+        }
+    }
+    writelookup_supv_count = 0;
+    mmu_last_read_vpage    = 0xffffffff;
+    mmu_last_write_vpage   = 0xffffffff;
+    mem_tlb_flush_cpl++;
 }
 
 void
@@ -355,6 +428,7 @@ mem_flush_write_page(uint32_t addr, UNUSED(uint32_t virt))
                 writelookup2[virt_page] = LOOKUP_INV;
                 page_lookup[virt_page]  = NULL;
                 writelookup[c]          = 0xffffffff;
+                writelookup_is_supv[c]  = 0;
             }
         }
     }
@@ -477,13 +551,26 @@ mmutranslatereal_cached(uint32_t addr, int rw)
     return (uint64_t) ((temp & ~0xfff) + (addr & 0xfff));
 }
 
+static __inline void
+record_mmu_last_perm(uint32_t addr, int rw, uint32_t perm)
+{
+    if (rw) {
+        mmu_last_write_vpage = addr >> 12;
+        mmu_last_write_user  = (!cpl_override && ((perm & 6) == 6)) ? 1 : 0;
+    } else {
+        mmu_last_read_vpage = addr >> 12;
+        mmu_last_read_user  = (!cpl_override && (perm & 4)) ? 1 : 0;
+    }
+}
+
 static __inline uint64_t
-mmutranslatereal_normal(uint32_t addr, int rw)
+mmutranslate_normal_ex(uint32_t addr, int rw, int set_fault, int set_accessed)
 {
     uint32_t temp;
     uint32_t temp2;
     uint32_t temp3;
     uint32_t addr2;
+    int      wp_active = set_fault ? ((is486 || isibm486) && (cr0 & WP_FLAG)) : (cr0 & WP_FLAG);
 
     if (cpu_state.abrt)
         return 0xffffffffffffffffULL;
@@ -491,20 +578,7 @@ mmutranslatereal_normal(uint32_t addr, int rw)
     addr2 = ((cr3 & ~0xfff) + ((addr >> 20) & 0xffc));
     temp = temp2 = rammap(addr2);
     if (!(temp & 1)) {
-        cr2 = addr;
-        temp &= 1;
-        if (CPL == 3)
-            temp |= 4;
-        if (rw)
-            temp |= 2;
-        cpu_state.abrt = ABRT_PF;
-        abrt_error     = temp;
-        return 0xffffffffffffffffULL;
-    }
-
-    if ((temp & 0x80) && (cr4 & CR4_PSE)) {
-        /*4MB page*/
-        if (((CPL == 3) && !(temp & 4) && !cpl_override) || (rw && !cpl_override && !(temp & 2) && (((CPL == 3) && !cpl_override) || ((is486 || isibm486) && (cr0 & WP_FLAG))))) {
+        if (set_fault) {
             cr2 = addr;
             temp &= 1;
             if (CPL == 3)
@@ -513,14 +587,34 @@ mmutranslatereal_normal(uint32_t addr, int rw)
                 temp |= 2;
             cpu_state.abrt = ABRT_PF;
             abrt_error     = temp;
+        }
+        return 0xffffffffffffffffULL;
+    }
 
+    if ((temp & 0x80) && (cr4 & CR4_PSE)) {
+        /*4MB page*/
+        if (((CPL == 3) && !(temp & 4) && !cpl_override) ||
+            (rw && !cpl_override && !(temp & 2) && ((CPL == 3) || wp_active))) {
+            if (set_fault) {
+                cr2 = addr;
+                temp &= 1;
+                if (CPL == 3)
+                    temp |= 4;
+                if (rw)
+                    temp |= 2;
+                cpu_state.abrt = ABRT_PF;
+                abrt_error     = temp;
+            }
             return 0xffffffffffffffffULL;
         }
 
-        uint32_t pse_mask = rw ? 0x60 : 0x20;
-        if ((temp & pse_mask) != pse_mask)
-            rammap(addr2) |= pse_mask;
+        if (set_accessed) {
+            uint32_t pse_mask = rw ? 0x60 : 0x20;
+            if ((temp & pse_mask) != pse_mask)
+                rammap(addr2) |= pse_mask;
+        }
 
+        record_mmu_last_perm(addr, rw, temp);
         uint64_t page = temp & ~0x3fffff;
         if (cpu_features & CPU_FEATURE_PSE36)
             page |= (uint64_t) (temp & 0x1e000) << 19;
@@ -529,29 +623,35 @@ mmutranslatereal_normal(uint32_t addr, int rw)
 
     temp  = rammap((temp & ~0xfff) + ((addr >> 10) & 0xffc));
     temp3 = temp & temp2;
-    if (!(temp & 1) || ((CPL == 3) && !(temp3 & 4) && !cpl_override) || (rw && !cpl_override && !(temp3 & 2) && (((CPL == 3) && !cpl_override) || ((is486 || isibm486) && (cr0 & WP_FLAG))))) {
-        cr2 = addr;
-        temp &= 1;
-        if (CPL == 3)
-            temp |= 4;
-        if (rw)
-            temp |= 2;
-        cpu_state.abrt = ABRT_PF;
-        abrt_error     = temp;
+    if (!(temp & 1) || ((CPL == 3) && !(temp3 & 4) && !cpl_override) ||
+        (rw && !cpl_override && !(temp3 & 2) && ((CPL == 3) || wp_active))) {
+        if (set_fault) {
+            cr2 = addr;
+            temp &= 1;
+            if (CPL == 3)
+                temp |= 4;
+            if (rw)
+                temp |= 2;
+            cpu_state.abrt = ABRT_PF;
+            abrt_error     = temp;
+        }
         return 0xffffffffffffffffULL;
     }
 
-    if (!(temp2 & 0x20))
-        rammap(addr2) |= 0x20;
-    uint32_t pte_mask = rw ? 0x60 : 0x20;
-    if ((temp & pte_mask) != pte_mask)
-        rammap((temp2 & ~0xfff) + ((addr >> 10) & 0xffc)) |= pte_mask;
+    if (set_accessed) {
+        if (!(temp2 & 0x20))
+            rammap(addr2) |= 0x20;
+        uint32_t pte_mask = rw ? 0x60 : 0x20;
+        if ((temp & pte_mask) != pte_mask)
+            rammap((temp2 & ~0xfff) + ((addr >> 10) & 0xffc)) |= pte_mask;
+    }
 
+    record_mmu_last_perm(addr, rw, temp3);
     return (uint64_t) ((temp & ~0xfff) + (addr & 0xfff));
 }
 
 static __inline uint64_t
-mmutranslatereal_pae(uint32_t addr, int rw)
+mmutranslate_pae_ex(uint32_t addr, int rw, int set_fault, int set_accessed)
 {
     uint64_t temp;
     uint64_t temp2;
@@ -567,35 +667,7 @@ mmutranslatereal_pae(uint32_t addr, int rw)
     addr2 = (cr3 & ~0x1f) + ((addr >> 27) & 0x18);
     temp = temp2 = rammap64(addr2) & 0x000000ffffffffffULL;
     if (!(temp & 1)) {
-        cr2 = addr;
-        temp &= 1;
-        if (CPL == 3)
-            temp |= 4;
-        if (rw)
-            temp |= 2;
-        cpu_state.abrt = ABRT_PF;
-        abrt_error     = temp;
-        return 0xffffffffffffffffULL;
-    }
-
-    addr3 = (temp & ~0xfffULL) + ((addr >> 18) & 0xff8);
-    temp = temp4 = rammap64(addr3) & 0x000000ffffffffffULL;
-    temp3        = temp & temp2;
-    if (!(temp & 1)) {
-        cr2 = addr;
-        temp &= 1;
-        if (CPL == 3)
-            temp |= 4;
-        if (rw)
-            temp |= 2;
-        cpu_state.abrt = ABRT_PF;
-        abrt_error     = temp;
-        return 0xffffffffffffffffULL;
-    }
-
-    if (temp & 0x80) {
-        /*2MB page*/
-        if (((CPL == 3) && !(temp & 4) && !cpl_override) || (rw && !cpl_override && !(temp & 2) && (((CPL == 3) && !cpl_override) || (cr0 & WP_FLAG)))) {
+        if (set_fault) {
             cr2 = addr;
             temp &= 1;
             if (CPL == 3)
@@ -604,32 +676,74 @@ mmutranslatereal_pae(uint32_t addr, int rw)
                 temp |= 2;
             cpu_state.abrt = ABRT_PF;
             abrt_error     = temp;
+        }
+        return 0xffffffffffffffffULL;
+    }
 
+    addr3 = (temp & ~0xfffULL) + ((addr >> 18) & 0xff8);
+    temp = temp4 = rammap64(addr3) & 0x000000ffffffffffULL;
+    temp3        = temp & temp2;
+    if (!(temp & 1)) {
+        if (set_fault) {
+            cr2 = addr;
+            temp &= 1;
+            if (CPL == 3)
+                temp |= 4;
+            if (rw)
+                temp |= 2;
+            cpu_state.abrt = ABRT_PF;
+            abrt_error     = temp;
+        }
+        return 0xffffffffffffffffULL;
+    }
+
+    if (temp & 0x80) {
+        /*2MB page*/
+        if (((CPL == 3) && !(temp & 4) && !cpl_override) ||
+            (rw && !cpl_override && !(temp & 2) && ((CPL == 3) || (cr0 & WP_FLAG)))) {
+            if (set_fault) {
+                cr2 = addr;
+                temp &= 1;
+                if (CPL == 3)
+                    temp |= 4;
+                if (rw)
+                    temp |= 2;
+                cpu_state.abrt = ABRT_PF;
+                abrt_error     = temp;
+            }
             return 0xffffffffffffffffULL;
         }
-        rammap64(addr3) |= (rw ? 0x60 : 0x20);
+        if (set_accessed)
+            rammap64(addr3) |= (rw ? 0x60 : 0x20);
 
+        record_mmu_last_perm(addr, rw, (uint32_t) temp);
         return ((temp & ~0x1fffffULL) + (addr & 0x1fffffULL)) & 0x000000ffffffffffULL;
     }
 
     addr4 = (temp & ~0xfffULL) + ((addr >> 9) & 0xff8);
     temp  = rammap64(addr4) & 0x000000ffffffffffULL;
     temp3 = temp & temp4;
-    if (!(temp & 1) || ((CPL == 3) && !(temp3 & 4) && !cpl_override) || (rw && !cpl_override && !(temp3 & 2) && (((CPL == 3) && !cpl_override) || (cr0 & WP_FLAG)))) {
-        cr2 = addr;
-        temp &= 1;
-        if (CPL == 3)
-            temp |= 4;
-        if (rw)
-            temp |= 2;
-        cpu_state.abrt = ABRT_PF;
-        abrt_error     = temp;
+    if (!(temp & 1) || ((CPL == 3) && !(temp3 & 4) && !cpl_override) ||
+        (rw && !cpl_override && !(temp3 & 2) && ((CPL == 3) || (cr0 & WP_FLAG)))) {
+        if (set_fault) {
+            cr2 = addr;
+            temp &= 1;
+            if (CPL == 3)
+                temp |= 4;
+            if (rw)
+                temp |= 2;
+            cpu_state.abrt = ABRT_PF;
+            abrt_error     = temp;
+        }
         return 0xffffffffffffffffULL;
     }
 
-    rammap64(addr3) |= 0x20;
-    rammap64(addr4) |= (rw ? 0x60 : 0x20);
+    if (set_accessed) {
+        rammap64(addr3) |= 0x20;
+        rammap64(addr4) |= (rw ? 0x60 : 0x20);
+    }
 
+    record_mmu_last_perm(addr, rw, (uint32_t) temp3);
     return ((temp & ~0xfffULL) + ((uint64_t) (addr & 0xfff))) & 0x000000ffffffffffULL;
 }
 
@@ -641,11 +755,11 @@ mmutranslatereal(uint32_t addr, int rw)
         return 0xffffffffffffffffULL;
 
     if (cr4 & CR4_PAE)
-        return mmutranslatereal_pae(addr, rw);
+        return mmutranslate_pae_ex(addr, rw, 1, 1);
     else if (cpu_cache_enabled)
         return mmutranslatereal_cached(addr, rw);
     else
-        return mmutranslatereal_normal(addr, rw);
+        return mmutranslate_normal_ex(addr, rw, 1, 1);
 }
 
 /* This is needed because the old recompiler calls this to check for page fault. */
@@ -659,89 +773,6 @@ mmutranslatereal32(uint32_t addr, int rw)
     return (uint32_t) mmutranslatereal(addr, rw);
 }
 
-static __inline uint64_t
-mmutranslate_noabrt_normal(uint32_t addr, int rw)
-{
-    uint32_t temp;
-    uint32_t temp2;
-    uint32_t temp3;
-    uint32_t addr2;
-
-    if (cpu_state.abrt)
-        return 0xffffffffffffffffULL;
-
-    addr2 = ((cr3 & ~0xfff) + ((addr >> 20) & 0xffc));
-    temp = temp2 = rammap(addr2);
-
-    if (!(temp & 1))
-        return 0xffffffffffffffffULL;
-
-    if ((temp & 0x80) && (cr4 & CR4_PSE)) {
-        /*4MB page*/
-        if (((CPL == 3) && !(temp & 4) && !cpl_override) || (rw && !cpl_override && !(temp & 2) && ((CPL == 3) || (cr0 & WP_FLAG))))
-            return 0xffffffffffffffffULL;
-
-        uint64_t page = temp & ~0x3fffff;
-        if (cpu_features & CPU_FEATURE_PSE36)
-            page |= (uint64_t) (temp & 0x1e000) << 19;
-        return page + (addr & 0x3fffff);
-    }
-
-    temp  = rammap((temp & ~0xfff) + ((addr >> 10) & 0xffc));
-    temp3 = temp & temp2;
-
-    if (!(temp & 1) || ((CPL == 3) && !(temp3 & 4) && !cpl_override) || (rw && !cpl_override && !(temp3 & 2) && ((CPL == 3) || (cr0 & WP_FLAG))))
-        return 0xffffffffffffffffULL;
-
-    return (uint64_t) ((temp & ~0xfff) + (addr & 0xfff));
-}
-
-static __inline uint64_t
-mmutranslate_noabrt_pae(uint32_t addr, int rw)
-{
-    uint64_t temp;
-    uint64_t temp2;
-    uint64_t temp3;
-    uint64_t temp4;
-    uint64_t addr2;
-    uint64_t addr3;
-    uint64_t addr4;
-
-    if (cpu_state.abrt)
-        return 0xffffffffffffffffULL;
-
-    addr2 = (cr3 & ~0x1f) + ((addr >> 27) & 0x18);
-    temp = temp2 = rammap64(addr2) & 0x000000ffffffffffULL;
-
-    if (!(temp & 1))
-        return 0xffffffffffffffffULL;
-
-    addr3 = (temp & ~0xfffULL) + ((addr >> 18) & 0xff8);
-    temp = temp4 = rammap64(addr3) & 0x000000ffffffffffULL;
-    temp3        = temp & temp2;
-
-    if (!(temp & 1))
-        return 0xffffffffffffffffULL;
-
-    if (temp & 0x80) {
-        /*2MB page*/
-        if (((CPL == 3) && !(temp & 4) && !cpl_override) || (rw && !cpl_override && !(temp & 2) && ((CPL == 3) || (cr0 & WP_FLAG))))
-            return 0xffffffffffffffffULL;
-
-        return ((temp & ~0x1fffffULL) + (addr & 0x1fffff)) & 0x000000ffffffffffULL;
-    }
-
-    addr4 = (temp & ~0xfffULL) + ((addr >> 9) & 0xff8);
-    temp  = rammap64(addr4) & 0x000000ffffffffffULL;
-
-    temp3 = temp & temp4;
-
-    if (!(temp & 1) || ((CPL == 3) && !(temp3 & 4) && !cpl_override) || (rw && !cpl_override && !(temp3 & 2) && ((CPL == 3) || (cr0 & WP_FLAG))))
-        return 0xffffffffffffffffULL;
-
-    return ((temp & ~0xfffULL) + ((uint64_t) (addr & 0xfff))) & 0x000000ffffffffffULL;
-}
-
 uint64_t
 mmutranslate_noabrt(uint32_t addr, int rw)
 {
@@ -750,9 +781,21 @@ mmutranslate_noabrt(uint32_t addr, int rw)
         return 0xffffffffffffffffULL;
 
     if (cr4 & CR4_PAE)
-        return mmutranslate_noabrt_pae(addr, rw);
+        return mmutranslate_pae_ex(addr, rw, 0, 0);
     else
-        return mmutranslate_noabrt_normal(addr, rw);
+        return mmutranslate_normal_ex(addr, rw, 0, 0);
+}
+
+uint64_t
+mmutranslate_read_noabrt_accessed(uint32_t addr)
+{
+    if (cpu_state.abrt || cpu_cache_enabled)
+        return 0xffffffffffffffffULL;
+
+    if (cr4 & CR4_PAE)
+        return mmutranslate_pae_ex(addr, 0, 0, 1);
+    else
+        return mmutranslate_normal_ex(addr, 0, 0, 1);
 }
 
 uint8_t
@@ -774,6 +817,20 @@ mem_addr_translate(uint32_t addr, uint32_t chunk_start, uint32_t len)
     return chunk_start + (addr & mask);
 }
 
+static __inline void
+record_write_slot_supv(int slot, uint32_t virt)
+{
+    int is_user = !(cr0 >> 31) || (((virt >> 12) == mmu_last_write_vpage) && mmu_last_write_user);
+    if (!is_user) {
+        if (!writelookup_is_supv[slot]) {
+            writelookup_is_supv[slot]                  = 1;
+            writelookup_supv_slots[writelookup_supv_count++] = (uint16_t) slot;
+        }
+    } else {
+        writelookup_is_supv[slot] = 0;
+    }
+}
+
 void
 addreadlookup(uint32_t virt, uint32_t phys)
 {
@@ -789,12 +846,26 @@ addreadlookup(uint32_t virt, uint32_t phys)
     if (readlookup2[index] != (uintptr_t) LOOKUP_INV)
         return;
 
-    if (readlookup[cur_rln] != (int) 0xffffffff)
+    if (readlookup[cur_rln] != (int) 0xffffffff) {
         readlookup2[large_offset | readlookup[cur_rln]] = LOOKUP_INV;
+        if (!is_compare)
+            mem_tlb_read_evicts++;
+    }
 
     readlookup2[index] = (uintptr_t) &ram[(uintptr_t) (phys & ~0xFFF) - (uintptr_t) (virt & ~0xfff)];
 
     readlookup[cur_rln] = virt >> 12;
+    {
+        int is_user = !(cr0 >> 31) || (((virt >> 12) == mmu_last_read_vpage) && mmu_last_read_user);
+        if (!is_user) {
+            if (!readlookup_is_supv[cur_rln]) {
+                readlookup_is_supv[cur_rln]                    = 1;
+                readlookup_supv_slots[readlookup_supv_count++] = (uint16_t) cur_rln;
+            }
+        } else {
+            readlookup_is_supv[cur_rln] = 0;
+        }
+    }
     *rln                = (*rln + 1) & (cachesize - 1);
 
     cycles -= 9;
@@ -838,6 +909,7 @@ addwritelookup(uint32_t virt, uint32_t phys)
                                                          : (uintptr_t) &ram[(uintptr_t) (phys & ~0xFFF) - (uintptr_t) (virt & ~0xfff)];
     }
 
+    record_write_slot_supv(writelnext, virt);
     writelookup[writelnext++] = virt >> 12;
     writelnext &= (cachesize - 1);
 
@@ -859,6 +931,7 @@ addwritelookup_vram(uint32_t virt, uint8_t *vram_page_ptr)
     }
 
     writelookup2[virt >> 12]  = (uintptr_t) vram_page_ptr - (uintptr_t) (virt & ~0xfff);
+    record_write_slot_supv(writelnext, virt);
     writelookup[writelnext++] = virt >> 12;
     writelnext &= (cachesize - 1);
     vram_writelookup_active = 1;

@@ -288,6 +288,7 @@ typedef struct codegen_stats_t {
     uint64_t c_dispatch_miss_state;
     uint64_t c_dispatch_miss_tlb;
     uint64_t c_dispatch_miss_dev_mem;
+    uint64_t c_dispatch_tlb_nonram;
     uint64_t jit_event_entries;
     uint64_t jit_event_replenished;
     uint64_t jit_event_exited;
