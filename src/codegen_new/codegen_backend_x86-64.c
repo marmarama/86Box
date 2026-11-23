@@ -230,32 +230,35 @@ build_load_routine(codeblock_t *block, int size, int is_float)
 }
 
 static void
+emit_fastpath_store_write(codeblock_t *block, int size, int is_float, int base_reg, int index_reg)
+{
+    if (size == 1 && !is_float)
+        host_x86_MOV8_BASE_INDEX_REG(block, base_reg, index_reg, REG_ECX);
+    else if (size == 2 && !is_float)
+        host_x86_MOV16_BASE_INDEX_REG(block, base_reg, index_reg, REG_ECX);
+    else if (size == 4 && !is_float)
+        host_x86_MOV32_BASE_INDEX_REG(block, base_reg, index_reg, REG_ECX);
+    else if (size == 4 && is_float)
+        host_x86_MOVD_BASE_INDEX_XREG(block, base_reg, index_reg, REG_XMM_TEMP);
+    else if (size == 8)
+        host_x86_MOVQ_BASE_INDEX_XREG(block, base_reg, index_reg, REG_XMM_TEMP);
+    else
+        fatal("build_store_routine: size=%i\n", size);
+    host_x86_XOR32_REG_REG(block, REG_ESI, REG_ESI);
+    host_x86_RET(block);
+}
+
+static void
 build_store_routine(codeblock_t *block, int size, int is_float)
 {
-    uint8_t *branch_offset;
-    uint8_t *misaligned_offset = NULL;
+    uint8_t  *branch_offset;
+    uint32_t *misaligned_offset = NULL;
+
+    codegen_alloc_bytes(block, 440);
 
     /*In - ECX = data, ESI = address
       Out - ESI = abrt
-      Corrupts EDI*/
-    /*MOV EDI, ESI
-      SHR ESI, 12
-      MOV ESI, [writelookup2+ESI*4]
-      CMP ESI, -1
-      JNZ +
-      MOV [RSI+RDI], ECX
-      XOR ESI,ESI
-      RET
-    * PUSH EAX
-      PUSH EDX
-      PUSH ECX
-      CALL writemembl
-      POP ECX
-      POP EDX
-      POP EAX
-      MOVZX ECX, AL
-      RET
-    */
+      Corrupts EDI, R8, R9 (EDI & data preserved on slowpath entry)*/
     intptr_t write_offset = (intptr_t) writelookup2 - (intptr_t) readlookup2;
     host_x86_MOV32_REG_REG(block, REG_EDI, REG_ESI);
     host_x86_SHR32_IMM(block, REG_ESI, 12);
@@ -269,28 +272,93 @@ build_store_routine(codeblock_t *block, int size, int is_float)
         host_x86_LEA_REG_IMM(block, REG_R8, REG_EDI, size - 1);
         host_x86_XOR32_REG_REG(block, REG_R8, REG_EDI);
         host_x86_TEST32_REG_IMM(block, REG_R8, 0xfffff000);
-        misaligned_offset = host_x86_JNZ_short(block);
+        misaligned_offset = host_x86_JNZ_long(block);
     }
     host_x86_CMP64_REG_IMM(block, REG_RSI, (uint32_t) -1);
     branch_offset = host_x86_JZ_short(block);
-    if (size == 1 && !is_float)
-        host_x86_MOV8_BASE_INDEX_REG(block, REG_RSI, REG_RDI, REG_ECX);
-    else if (size == 2 && !is_float)
-        host_x86_MOV16_BASE_INDEX_REG(block, REG_RSI, REG_RDI, REG_ECX);
-    else if (size == 4 && !is_float)
-        host_x86_MOV32_BASE_INDEX_REG(block, REG_RSI, REG_RDI, REG_ECX);
-    else if (size == 4 && is_float)
-        host_x86_MOVD_BASE_INDEX_XREG(block, REG_RSI, REG_RDI, REG_XMM_TEMP);
-    else if (size == 8)
-        host_x86_MOVQ_BASE_INDEX_XREG(block, REG_RSI, REG_RDI, REG_XMM_TEMP);
-    else
-        fatal("build_store_routine: size=%i\n", size);
-    host_x86_XOR32_REG_REG(block, REG_ESI, REG_ESI);
-    host_x86_RET(block);
+    emit_fastpath_store_write(block, size, is_float, REG_RSI, REG_RDI);
 
     *branch_offset = (uint8_t) ((uintptr_t) &block_write_data[block_pos] - (uintptr_t) branch_offset) - 1;
+
+    /* Out-of-line sub-page fast path for pages tracked in page_lookup[] (e.g. stack/data
+       sharing a 4KB page with compiled code in another 64-byte chunk). Safe when:
+         - mem_verify_force_slow == 0 (undo logging not required)
+         - page != NULL, normal RAM (write_b == mem_write_ramb_page), !has_desc_table
+         - page->mem != NULL && page->mem != page_ff
+         - store stays within a single 64-byte chunk (size == 1 or no 64B wrap)
+         - no compiled code in that 64-byte chunk (code_present_mask bit == 0 and
+           byte_code_present_mask[chunk] == 0) */
+    host_x86_MOV64_REG_IMM(block, REG_R8, (uint64_t) (uintptr_t) &mem_verify_force_slow);
+    host_x86_MOV32_REG_BASE_OFFSET(block, REG_ESI, REG_R8, 0);
+    host_x86_TEST32_REG(block, REG_ESI, REG_ESI);
+    uint32_t *miss_verify = host_x86_JNZ_long(block);
+
+    host_x86_MOV32_REG_REG(block, REG_R8, REG_EDI);
+    host_x86_SHR32_IMM(block, REG_R8, 12);
+    host_x86_MOV64_REG_IMM(block, REG_R9, (uint64_t) (uintptr_t) page_lookup);
+    host_x86_MOV64_REG_BASE_INDEX_SHIFT(block, REG_RSI, REG_R9, REG_R8, 3);
+    host_x86_TEST64_REG(block, REG_RSI, REG_RSI);
+    uint32_t *miss_page_null = host_x86_JZ_long(block);
+
+    host_x86_MOV64_REG_BASE_OFFSET(block, REG_R8, REG_RSI, (int) offsetof(page_t, write_b));
+    host_x86_MOV64_REG_IMM(block, REG_R9, (uint64_t) (uintptr_t) mem_write_ramb_page);
+    host_x86_CMP64_REG_REG(block, REG_R8, REG_R9);
+    uint32_t *miss_writeb = host_x86_JNZ_long(block);
+
+    _Static_assert(offsetof(page_t, has_desc_table) + 4 <= sizeof(page_t),
+                   "has_desc_table 32-bit load must stay within page_t");
+    host_x86_MOV32_REG_BASE_OFFSET(block, REG_R8, REG_RSI, (int) offsetof(page_t, has_desc_table));
+    host_x86_TEST32_REG_IMM(block, REG_R8, 0xff);
+    uint32_t *miss_desc = host_x86_JNZ_long(block);
+
+    host_x86_MOV64_REG_BASE_OFFSET(block, REG_R9, REG_RSI, (int) offsetof(page_t, mem));
+    host_x86_TEST64_REG(block, REG_R9, REG_R9);
+    uint32_t *miss_mem_null = host_x86_JZ_long(block);
+    host_x86_MOV64_REG_IMM(block, REG_R8, (uint64_t) (uintptr_t) page_ff);
+    host_x86_CMP64_REG_REG(block, REG_R9, REG_R8);
+    uint32_t *miss_mem_ff = host_x86_JZ_long(block);
+
+    uint32_t *miss_line_cross = NULL;
+    if (size != 1) {
+        host_x86_LEA_REG_IMM(block, REG_R8, REG_EDI, size - 1);
+        host_x86_XOR32_REG_REG(block, REG_R8, REG_EDI);
+        host_x86_TEST32_REG_IMM(block, REG_R8, 0xffffffc0u);
+        miss_line_cross = host_x86_JNZ_long(block);
+    }
+
+    host_x86_MOV32_REG_REG(block, REG_R8, REG_EDI);
+    host_x86_AND32_REG_IMM(block, REG_R8, 0xfff);
+    host_x86_SHR32_IMM(block, REG_R8, PAGE_BYTE_MASK_SHIFT);
+    host_x86_MOV64_REG_BASE_OFFSET(block, REG_R9, REG_RSI, (int) offsetof(page_t, code_present_mask));
+    host_x86_BT64_REG_REG(block, REG_R9, REG_R8);
+    uint32_t *miss_code_mask = host_x86_JB_long(block);
+
+    host_x86_MOV64_REG_BASE_OFFSET(block, REG_R9, REG_RSI, (int) offsetof(page_t, byte_code_present_mask));
+    host_x86_TEST64_REG(block, REG_R9, REG_R9);
+    uint8_t *no_bcpm = host_x86_JZ_short(block);
+    host_x86_MOV64_REG_BASE_INDEX_SHIFT(block, REG_R8, REG_R9, REG_R8, 3);
+    host_x86_TEST64_REG(block, REG_R8, REG_R8);
+    uint32_t *miss_byte_mask = host_x86_JNZ_long(block);
+    *no_bcpm = (uint8_t) ((uintptr_t) &block_write_data[block_pos] - (uintptr_t) (no_bcpm + 1));
+
+    host_x86_MOV64_REG_BASE_OFFSET(block, REG_R9, REG_RSI, (int) offsetof(page_t, mem));
+    host_x86_MOV32_REG_REG(block, REG_R8, REG_EDI);
+    host_x86_AND32_REG_IMM(block, REG_R8, 0xfff);
+    emit_fastpath_store_write(block, size, is_float, REG_R9, REG_R8);
+
+    uint8_t *slowpath_target = &block_write_data[block_pos];
+    patch_disp32(miss_verify, slowpath_target);
+    patch_disp32(miss_page_null, slowpath_target);
+    patch_disp32(miss_writeb, slowpath_target);
+    patch_disp32(miss_desc, slowpath_target);
+    patch_disp32(miss_mem_null, slowpath_target);
+    patch_disp32(miss_mem_ff, slowpath_target);
+    if (miss_line_cross)
+        patch_disp32(miss_line_cross, slowpath_target);
+    patch_disp32(miss_code_mask, slowpath_target);
+    patch_disp32(miss_byte_mask, slowpath_target);
     if (size != 1)
-        *misaligned_offset = (uint8_t) ((uintptr_t) &block_write_data[block_pos] - (uintptr_t) misaligned_offset) - 1;
+        patch_disp32(misaligned_offset, slowpath_target);
     emit_slowpath_call_enter(block);
 #    if _WIN64
     if (size == 4 && is_float)

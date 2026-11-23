@@ -222,8 +222,17 @@ seg_desc_cache_update_pages(void)
 
     seg_desc_cache_flush();
 
-    /* Invalidate writelookup mappings so that writes to these pages route via page_lookup */
-    flushmmucache_write();
+    /* Invalidate writelookup mappings only for tracked descriptor table pages so
+       writes to active GDT/LDT pages route via page_lookup without flushing all 256 slots. */
+    if (new_overflow) {
+        flushmmucache_write();
+    } else {
+        for (int i = 0; i < num_tracked_desc_pages; i++) {
+            uint32_t p = tracked_desc_pages[i];
+            if (p < pages_sz)
+                mem_flush_write_page(p << 12, 0);
+        }
+    }
 }
 
 static void
