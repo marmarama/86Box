@@ -982,10 +982,16 @@ dynarec_link_previous_block(codeblock_t *dst_block, uint32_t prev_block_nr, int 
                 !(dst_block->flags & CODEBLOCK_STATIC_TOP) &&
                 !(dst_block->flags & CODEBLOCK_IN_DIRTY_LIST)) {
                 codegen_link_exit(src_block, exit_idx, dst_block);
-                if (codegen_profile_active)
-                    codegen_host_profile.count_chained_transfers++;
+                if (src_block->links[exit_idx].target_block != BLOCK_INVALID) {
+                    if (codegen_profile_active)
+                        codegen_host_profile.count_chained_transfers++;
+                } else {
+                    codegen_route_exit_to_dispatch(src_block, exit_idx);
+                }
+                return;
             }
         }
+        codegen_route_exit_to_dispatch(src_block, exit_idx);
     }
 }
 #endif

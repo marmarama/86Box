@@ -627,6 +627,32 @@ codegen_link_set_policy(uint32_t mask, uint32_t limit)
 }
 
 void
+codegen_route_exit_to_dispatch(codeblock_t *src_block, int exit_idx)
+{
+    if (!codegen_dispatch_stub || !codegen_link_mask || codegen_verify_active ||
+        !src_block || !src_block->valid || exit_idx < 0 || exit_idx >= CODEBLOCK_MAX_EXITS ||
+        src_block->exit_type == BLOCK_EXIT_RET || (src_block->flags & CODEBLOCK_IN_DIRTY_LIST))
+        return;
+
+    if (!codegen_link_env_read)
+        codegen_link_read_env();
+    if (!codegen_link_mask)
+        return;
+    if (codegen_link_limit && codegen_link_count >= codegen_link_limit)
+        return;
+
+    codeblock_link_t *link = &src_block->links[exit_idx];
+    if (!link->jmp_disp_ptr || !link->unlinked_target || link->target_block != BLOCK_INVALID)
+        return;
+
+    intptr_t delta = (intptr_t) ((const uint8_t *) codegen_dispatch_stub - ((const uint8_t *) link->jmp_disp_ptr + 4));
+    if (delta < INT32_MIN || delta > INT32_MAX)
+        return;
+
+    patch_jmp_disp(link->jmp_disp_ptr, codegen_dispatch_stub);
+}
+
+void
 codegen_link_exit(codeblock_t *src_block, int exit_idx, codeblock_t *dst_block)
 {
     if (!src_block || !dst_block || exit_idx < 0 || exit_idx >= CODEBLOCK_MAX_EXITS)
@@ -1255,27 +1281,33 @@ codegen_block_end_recompile(codeblock_t *block)
         } else if (block->exit_cond == COND_LOOPE_16 || block->exit_cond == COND_LOOPE_32) {
             int is_32  = (block->exit_cond == COND_LOOPE_32);
             int cx_reg = is_32 ? IREG_ECX : IREG_CX;
-            jump_false = uop_CMP_IMM_JZ_DEST(ir_data, cx_reg, 0);
+            /* Evaluate ZF before any conditional jump so CALL_FUNC_RESULT barriers
+               or temp register writes never sit inside a conditionally skipped path. */
             if (codegen_flags_changed && is_zf_flags_res_op(codegen_last_flags_op)) {
+                jump_false       = uop_CMP_IMM_JZ_DEST(ir_data, cx_reg, 0);
                 jump_false_extra = uop_CMP_IMM_JNZ_DEST(ir_data, IREG_flags_res, 0);
             } else if (codegen_flags_changed && codegen_last_flags_op == FLAGS_UNKNOWN) {
                 uop_AND_IMM(ir_data, IREG_temp0_W, IREG_flags, Z_FLAG);
+                jump_false       = uop_CMP_IMM_JZ_DEST(ir_data, cx_reg, 0);
                 jump_false_extra = uop_CMP_IMM_JZ_DEST(ir_data, IREG_temp0_W, 0);
             } else {
                 uop_CALL_FUNC_RESULT(ir_data, IREG_temp0, jit_ZF_SET);
+                jump_false       = uop_CMP_IMM_JZ_DEST(ir_data, cx_reg, 0);
                 jump_false_extra = uop_CMP_IMM_JZ_DEST(ir_data, IREG_temp0, 0);
             }
         } else if (block->exit_cond == COND_LOOPNE_16 || block->exit_cond == COND_LOOPNE_32) {
             int is_32  = (block->exit_cond == COND_LOOPNE_32);
             int cx_reg = is_32 ? IREG_ECX : IREG_CX;
-            jump_false = uop_CMP_IMM_JZ_DEST(ir_data, cx_reg, 0);
             if (codegen_flags_changed && is_zf_flags_res_op(codegen_last_flags_op)) {
+                jump_false       = uop_CMP_IMM_JZ_DEST(ir_data, cx_reg, 0);
                 jump_false_extra = uop_CMP_IMM_JZ_DEST(ir_data, IREG_flags_res, 0);
             } else if (codegen_flags_changed && codegen_last_flags_op == FLAGS_UNKNOWN) {
                 uop_AND_IMM(ir_data, IREG_temp0_W, IREG_flags, Z_FLAG);
+                jump_false       = uop_CMP_IMM_JZ_DEST(ir_data, cx_reg, 0);
                 jump_false_extra = uop_CMP_IMM_JNZ_DEST(ir_data, IREG_temp0_W, 0);
             } else {
                 uop_CALL_FUNC_RESULT(ir_data, IREG_temp0, jit_ZF_SET);
+                jump_false       = uop_CMP_IMM_JZ_DEST(ir_data, cx_reg, 0);
                 jump_false_extra = uop_CMP_IMM_JNZ_DEST(ir_data, IREG_temp0, 0);
             }
         }

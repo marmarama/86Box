@@ -534,6 +534,7 @@ extern uint32_t codegen_link_limit;
 /* Change policy at runtime and unpatch every existing link so the new policy takes
    effect. Call only from the CPU thread outside a running block. */
 void codegen_link_set_policy(uint32_t mask, uint32_t limit);
+void codegen_route_exit_to_dispatch(codeblock_t *src_block, int exit_idx);
 
 /* Unpatch every existing link back to its unlinked stub so that control returns
    to the C dispatcher on block exit (called on CR3/TLB flushes via codegen_flush). */
