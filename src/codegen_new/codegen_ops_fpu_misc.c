@@ -281,3 +281,39 @@ ropFCMOVcc_db(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), uint32_
 {
     return ropFCMOVcc_common(block, ir, fetchdat, op_pc, 1);
 }
+
+uint32_t
+ropFNOP(UNUSED(codeblock_t *block), ir_data_t *ir, UNUSED(uint8_t opcode), UNUSED(uint32_t fetchdat), UNUSED(uint32_t op_32), uint32_t op_pc)
+{
+    uop_FP_ENTER(ir);
+
+    return op_pc;
+}
+
+uint32_t
+ropFDECSTP(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), UNUSED(uint32_t fetchdat), UNUSED(uint32_t op_32), uint32_t op_pc)
+{
+    uop_FP_ENTER(ir);
+    fpu_PUSH(block, ir);
+
+    return op_pc;
+}
+
+uint32_t
+ropFINCSTP(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), UNUSED(uint32_t fetchdat), UNUSED(uint32_t op_32), uint32_t op_pc)
+{
+    uop_FP_ENTER(ir);
+    fpu_POP(block, ir);
+
+    return op_pc;
+}
+
+uint32_t
+ropWAIT(codeblock_t *block, UNUSED(ir_data_t *ir), UNUSED(uint8_t opcode), UNUSED(uint32_t fetchdat), UNUSED(uint32_t op_32), uint32_t op_pc)
+{
+    if (fpu_softfloat || (block->status & CPU_STATUS_FPU_DISABLED))
+        return 0;
+
+    codegen_fpu_wait_used = 1;
+    return op_pc;
+}

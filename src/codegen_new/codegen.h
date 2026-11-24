@@ -504,6 +504,7 @@ extern int codegen_fpu_entered;
 extern int codegen_mmx_entered;
 extern int codegen_fpu_has_uint64;
 extern int codegen_fpu_top_unpredictable;
+extern int codegen_fpu_wait_used;
 
 static inline int
 codegen_static_top_link_ready(const codeblock_t *src_block, const codeblock_t *dst_block)

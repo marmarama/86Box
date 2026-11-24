@@ -47,6 +47,7 @@ int      codegen_fpu_entered    = 0;
 int      codegen_mmx_entered    = 0;
 int      codegen_fpu_has_uint64 = 0;
 int      codegen_fpu_top_unpredictable = 0;
+int      codegen_fpu_wait_used = 0;
 int      codegen_fpu_loaded_iq[8];
 x86seg  *op_ea_seg;
 int      op_ssegs;
@@ -1076,6 +1077,7 @@ codegen_block_start_recompile(codeblock_t *block)
     codegen_mmx_entered    = 0;
     codegen_fpu_has_uint64 = (block->status & CPU_STATUS_FPU_UINT64) != 0;
     codegen_fpu_top_unpredictable = 0;
+    codegen_fpu_wait_used = 0;
 
     codegen_fpu_loaded_iq[0] = codegen_fpu_loaded_iq[1] = codegen_fpu_loaded_iq[2] = codegen_fpu_loaded_iq[3] = codegen_fpu_loaded_iq[4] = codegen_fpu_loaded_iq[5] = codegen_fpu_loaded_iq[6] = codegen_fpu_loaded_iq[7] = 0;
 
@@ -1271,7 +1273,9 @@ codegen_block_end_recompile(codeblock_t *block)
        so mark them compatible with any FPU_DISABLED / FPU_UINT64 state. */
     if (!(block->flags & CODEBLOCK_HAS_FPU)) {
         block->flags &= ~(CODEBLOCK_STATIC_TOP | CODEBLOCK_STATIC_EXIT_TOP);
-        block->status |= CPU_STATUS_FPU_DISABLED | CPU_STATUS_FPU_UINT64;
+        block->status |= CPU_STATUS_FPU_UINT64;
+        if (!codegen_fpu_wait_used)
+            block->status |= CPU_STATUS_FPU_DISABLED;
     } else if ((block->flags & CODEBLOCK_STATIC_TOP) && !codegen_fpu_top_unpredictable) {
         block->exit_top = cpu_state.TOP & 7;
         block->flags |= CODEBLOCK_STATIC_EXIT_TOP;
