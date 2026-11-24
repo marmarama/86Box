@@ -241,10 +241,17 @@ find_best_interrupt(pic_t *dev)
 }
 
 static __inline void
+pic_sync_cpu_pending(void)
+{
+    cpu_state.pic_int_pending = pic.int_pending;
+}
+
+static __inline void
 pic_update_pending_xt(void)
 {
     if (!(pic.interrupt & 0x20))
         pic.int_pending = (find_best_interrupt(&pic) != -1);
+    pic_sync_cpu_pending();
     if (pic.int_pending && (pic.flags & PIC_IBM5140) && ibm5140_wake)
         ibm5140_wake();
 }
@@ -263,6 +270,7 @@ pic_update_pending_at(void)
             pic.irr &= ~(1 << pic2.icw3);
 
         pic.int_pending = (find_best_interrupt(&pic) != -1);
+        pic_sync_cpu_pending();
     }
 }
 
@@ -282,6 +290,7 @@ pic_reset(void)
 
     memset(&pic, 0, sizeof(pic_t));
     memset(&pic2, 0, sizeof(pic_t));
+    pic_sync_cpu_pending();
     /* Controller reset preserves the integrated controller's hardware type. */
     pic.flags = board_flags;
 
@@ -519,11 +528,15 @@ pic_read(uint16_t addr, void *priv)
                 const int irq = find_best_interrupt(dev);
                 dev->interrupt = irq < 0 ? 0x17 : irq;
                 dev->int_pending = irq >= 0;
+                if (dev == &pic)
+                    pic_sync_cpu_pending();
             }
             if (dev->int_pending) {
                 dev->data_bus = 0x80 | (dev->interrupt & 7);
                 pic_acknowledge(dev);
                 dev->int_pending = 0;
+                if (dev == &pic)
+                    pic_sync_cpu_pending();
                 update_pending();
             } else
                 dev->data_bus = (dev->flags & PIC_IBM5140) ? (dev->interrupt & 7) : 0x00;
@@ -957,6 +970,8 @@ pic_irq_ack_read(pic_t *dev, int phase)
                 dev->data_bus = pic_i86_mode(dev) ? 0xff : 0xcd;
         } else if (pic_i86_mode(dev)) {
             dev->int_pending = 0;
+            if (dev == &pic)
+                pic_sync_cpu_pending();
             if (slave)
                 dev->data_bus = pic_irq_ack_read(dev->slaves[intr], phase);
             else if ((dev == &pic) && (irq_vector_override[intr] >= 0))
@@ -973,6 +988,8 @@ pic_irq_ack_read(pic_t *dev, int phase)
                 dev->data_bus = (intr << 3) + (dev->icw1 & 0xc0);
         } else if (phase == 2) {
             dev->int_pending = 0;
+            if (dev == &pic)
+                pic_sync_cpu_pending();
             if (slave)
                 dev->data_bus = pic_irq_ack_read(dev->slaves[intr], phase);
             else
@@ -1035,6 +1052,7 @@ picinterrupt(void)
         /* pic.int_pending was somehow cleared despite the fact we made it here,
            do a spurious IRQ 7. */
         pic.int_pending = 1;
+        pic_sync_cpu_pending();
         pic.interrupt = 0x07;
     }
 

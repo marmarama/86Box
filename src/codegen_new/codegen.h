@@ -83,11 +83,12 @@ extern codegen_instruction_t codegen_instructions[MAX_INSTRUCTION_COUNT];
 
 typedef struct codeblock_link_t {
     uint32_t  target_pc;          /* Guest PC of target (or BLOCK_PC_INVALID) */
-    uint32_t *jmp_disp_ptr;      /* Pointer to 32-bit displacement in host JMP */
-    void     *unlinked_target;   /* Pointer to unlinked stub code */
-    uint32_t  target_block;      /* Block index of target, or BLOCK_INVALID */
-    uint32_t  prev_link;         /* Previous in target's incoming link list (encoded) */
-    uint32_t  next_link;         /* Next in target's incoming link list (encoded) */
+    uint32_t *jmp_disp_ptr;       /* Pointer to 32-bit displacement in host JMP */
+    uint32_t *target_pc_imm_ptr;  /* Patched MOV imm32 immediate for BLOCK_EXIT_RET */
+    void     *unlinked_target;    /* Pointer to unlinked stub code */
+    uint32_t  target_block;       /* Block index of target, or BLOCK_INVALID */
+    uint32_t  prev_link;          /* Previous in target's incoming link list (encoded) */
+    uint32_t  next_link;          /* Next in target's incoming link list (encoded) */
 } codeblock_link_t;
 
 typedef struct codeblock_t {

@@ -989,6 +989,38 @@ codegen_JMP(codeblock_t *block, uop_t *uop)
     return 0;
 }
 
+static void
+emit_exit_event_checks(codeblock_t *block, uint32_t **out_jle, uint32_t **out_jne, uint32_t **out_jnz_irq)
+{
+    _Static_assert(offsetof(cpu_state_t, exit_request) + 4 <= 256 &&
+                   offsetof(cpu_state_t, flags) + 2 <= 256 &&
+                   offsetof(cpu_state_t, pic_int_pending) + 1 <= 256 &&
+                   offsetof(cpu_state_t, MM[7]) + 8 <= 256,
+                   "Hot exit/MM fields must stay within RBP+disp8 window");
+
+    /* 1. Cycle check: */
+    host_x86_CMP32_REG_IMM(block, REG_R14, 0);
+    *out_jle = host_x86_JLE_long(block);
+
+    /* 2. Asynchronous event check (NMI, SMI, trap flag, reset, abrt, etc.): */
+    int exit_disp = (int) offsetof(cpu_state_t, exit_request) - 128;
+    host_x86_CMP32_BASE_OFFSET_IMM(block, REG_RBP, exit_disp, 0);
+    *out_jne = host_x86_JNZ_long(block);
+
+    /* 3. Maskable hardware interrupt check:
+          If cpu_state.pic_int_pending != 0 && (cpu_state.flags & I_FLAG) != 0,
+          exit to C dispatch loop to service the pending interrupt. */
+    int int_pending_disp = (int) offsetof(cpu_state_t, pic_int_pending) - 128;
+    host_x86_CMP8_BASE_OFFSET_IMM(block, REG_RBP, int_pending_disp, 0);
+    uint8_t *no_irq = host_x86_JZ_short(block);
+
+    int flags_disp = (int) offsetof(cpu_state_t, flags) - 128;
+    host_x86_TEST16_BASE_OFFSET_IMM(block, REG_RBP, flags_disp, I_FLAG);
+    *out_jnz_irq = host_x86_JNZ_long(block);
+
+    *no_irq = (uint8_t) ((uintptr_t) &block_write_data[block_pos] - (uintptr_t) (no_irq + 1));
+}
+
 static int
 codegen_EXIT_BLOCK(codeblock_t *block, uop_t *uop)
 {
@@ -997,45 +1029,15 @@ codegen_EXIT_BLOCK(codeblock_t *block, uop_t *uop)
 
     block->links[exit_idx].target_pc = target_pc;
 
-    codegen_alloc_bytes(block, 224);
+    codegen_alloc_bytes(block, 192);
 
     /* Write target_pc to cpu_state.pc up front so direct linked jumps,
        unlinked stubs, and cycle/interrupt exits all have accurate architectural PC: */
     int pc_disp = (int) offsetof(cpu_state_t, pc) - 128;
     host_x86_MOV32_BASE_OFFSET_IMM(block, REG_RBP, pc_disp, target_pc);
 
-    /* 1. Cycle check:
-          cmp r14d, 0
-          jle .Lexit_cycles
-    */
-    host_x86_CMP32_REG_IMM(block, REG_R14, 0);
-    uint32_t *jle_disp = host_x86_JLE_long(block);
-
-    /* 2. Asynchronous event check (NMI, SMI, trap flag, reset, abrt, etc.):
-          cmp dword ptr [rbp + (offsetof(cpu_state_t, exit_request) - 128)], 0
-          jne .Lexit_cycles
-    */
-    int exit_disp = (int) offsetof(cpu_state_t, exit_request) - 128;
-    host_x86_CMP32_BASE_OFFSET_IMM(block, REG_RBP, exit_disp, 0);
-    uint32_t *jne_disp = host_x86_JNZ_long(block);
-
-    /* 3. Maskable hardware interrupt check:
-          If pic.int_pending != 0 && (cpu_state.flags & I_FLAG) != 0,
-          exit to C dispatch loop to service the pending interrupt.
-          Note: uses host REG_EAX and REG_EDX as scratch registers; this is safe
-          because UOP_EXIT_BLOCK is emitted after UOP_TYPE_BARRIER where all guest
-          registers have been flushed to cpu_state and host registers are unallocated.
-    */
-    host_x86_MOVZX_REG_ABS_32_8(block, REG_EAX, &pic.int_pending);
-    host_x86_TEST32_REG(block, REG_EAX, REG_EAX);
-    uint8_t *no_irq = host_x86_JZ_short(block);
-
-    int flags_disp = (int) offsetof(cpu_state_t, flags) - 128;
-    host_x86_MOV16_REG_BASE_OFFSET(block, REG_EDX, REG_RBP, flags_disp);
-    host_x86_TEST32_REG_IMM(block, REG_EDX, I_FLAG);
-    uint32_t *jnz_irq = host_x86_JNZ_long(block);
-
-    *no_irq = (uint8_t) ((uintptr_t) &block_write_data[block_pos] - (uintptr_t) (no_irq + 1));
+    uint32_t *jle_disp, *jne_disp, *jnz_irq;
+    emit_exit_event_checks(block, &jle_disp, &jne_disp, &jnz_irq);
 
     /* 4. Direct branch instruction (patched to target_block->direct_entry_pos when linked):
           jmp rel32
@@ -1077,33 +1079,16 @@ codegen_EXIT_BLOCK_RET(codeblock_t *block, uop_t *uop)
 
     codegen_alloc_bytes(block, 224);
 
-    /* 1. Compare popped return address in cpu_state.pc with predicted target_pc in block->links[exit_idx].target_pc: */
+    /* 1. Compare popped return address in cpu_state.pc with patched immediate target_pc: */
     int pc_disp = (int) offsetof(cpu_state_t, pc) - 128;
     host_x86_MOV32_REG_BASE_OFFSET(block, REG_EAX, REG_RBP, pc_disp);
-    host_x86_MOV32_REG_ABS(block, REG_EDX, &block->links[exit_idx].target_pc);
+    host_x86_MOV32_REG_IMM(block, REG_EDX, BLOCK_PC_INVALID);
+    block->links[exit_idx].target_pc_imm_ptr = (uint32_t *) &block_write_data[block_pos - 4];
     host_x86_CMP32_REG_REG(block, REG_EAX, REG_EDX);
     uint32_t *jne_unlinked = host_x86_JNZ_long(block);
 
-    /* 2. Cycle check: */
-    host_x86_CMP32_REG_IMM(block, REG_R14, 0);
-    uint32_t *jle_disp = host_x86_JLE_long(block);
-
-    /* 3. Asynchronous event check: */
-    int exit_disp = (int) offsetof(cpu_state_t, exit_request) - 128;
-    host_x86_CMP32_BASE_OFFSET_IMM(block, REG_RBP, exit_disp, 0);
-    uint32_t *jne_disp = host_x86_JNZ_long(block);
-
-    /* 4. Maskable hardware interrupt check: */
-    host_x86_MOVZX_REG_ABS_32_8(block, REG_EAX, &pic.int_pending);
-    host_x86_TEST32_REG(block, REG_EAX, REG_EAX);
-    uint8_t *no_irq = host_x86_JZ_short(block);
-
-    int flags_disp = (int) offsetof(cpu_state_t, flags) - 128;
-    host_x86_MOV16_REG_BASE_OFFSET(block, REG_EDX, REG_RBP, flags_disp);
-    host_x86_TEST32_REG_IMM(block, REG_EDX, I_FLAG);
-    uint32_t *jnz_irq = host_x86_JNZ_long(block);
-
-    *no_irq = (uint8_t) ((uintptr_t) &block_write_data[block_pos] - (uintptr_t) (no_irq + 1));
+    uint32_t *jle_disp, *jne_disp, *jnz_irq;
+    emit_exit_event_checks(block, &jle_disp, &jne_disp, &jnz_irq);
 
     /* 5. Direct branch instruction (patched to target_block->direct_entry_pos when linked): */
     uint8_t *proceed_link = &block_write_data[block_pos];

@@ -550,24 +550,37 @@ codegen_link_allowed(const codeblock_t *src_block, const codeblock_t *dst_block)
 }
 
 static inline void
-patch_jmp_disp(uint32_t *jmp_disp_ptr, const void *target)
+patch_u32(uint32_t *ptr, uint32_t val)
 {
-    intptr_t delta = (intptr_t) ((const uint8_t *) target - ((const uint8_t *) jmp_disp_ptr + 4));
-    if (delta < INT32_MIN || delta > INT32_MAX)
-        fatal("patch_jmp_disp: delta %" PRIiPTR " out of 32-bit range\n", delta);
-    uint32_t disp = (uint32_t) delta;
 #if defined(__APPLE__) && defined(__aarch64__)
     if (__builtin_available(macOS 11.0, *))
         pthread_jit_write_protect_np(0);
 #endif
-    memcpy(jmp_disp_ptr, &disp, sizeof(disp));
+    memcpy(ptr, &val, sizeof(val));
 #if defined(__loongarch_lp64) || defined(__aarch64__) || defined(_M_ARM64)
-    __builtin___clear_cache((char *) jmp_disp_ptr, (char *) jmp_disp_ptr + sizeof(disp));
+    __builtin___clear_cache((char *) ptr, (char *) ptr + sizeof(val));
 #endif
 #if defined(__APPLE__) && defined(__aarch64__)
     if (__builtin_available(macOS 11.0, *))
         pthread_jit_write_protect_np(1);
 #endif
+}
+
+static inline void
+patch_jmp_disp(uint32_t *jmp_disp_ptr, const void *target)
+{
+    intptr_t delta = (intptr_t) ((const uint8_t *) target - ((const uint8_t *) jmp_disp_ptr + 4));
+    if (delta < INT32_MIN || delta > INT32_MAX)
+        fatal("patch_jmp_disp: delta %" PRIiPTR " out of 32-bit range\n", delta);
+    patch_u32(jmp_disp_ptr, (uint32_t) delta);
+}
+
+static inline void
+patch_link_ret_pc(codeblock_link_t *link, uint32_t target_pc)
+{
+    link->target_pc = target_pc;
+    if (link->target_pc_imm_ptr)
+        patch_u32(link->target_pc_imm_ptr, target_pc);
 }
 
 /* Restore every patched exit to its unlinked stub, keeping the stubs so exits can
@@ -606,7 +619,7 @@ codegen_unpatch_all_links(void)
                 patch_jmp_disp(link->jmp_disp_ptr, link->unlinked_target);
             link->target_block = BLOCK_INVALID;
             if (block->exit_type == BLOCK_EXIT_RET)
-                link->target_pc = BLOCK_PC_INVALID;
+                patch_link_ret_pc(link, BLOCK_PC_INVALID);
             link->prev_link    = LINK_NONE;
             link->next_link    = LINK_NONE;
         }
@@ -711,10 +724,12 @@ codegen_link_exit(codeblock_t *src_block, int exit_idx, codeblock_t *dst_block)
     /* Record target block. */
     uint32_t src_block_nr = get_block_nr(src_block);
     link->target_block = get_block_nr(dst_block);
-    if (src_block->exit_type == BLOCK_EXIT_RET)
-        link->target_pc = (src_block->status & CPU_STATUS_USE32) ?
-                          (dst_block->pc - dst_block->_cs) :
-                          ((dst_block->pc - dst_block->_cs) & 0xffff);
+    if (src_block->exit_type == BLOCK_EXIT_RET) {
+        uint32_t ret_pc = (src_block->status & CPU_STATUS_USE32) ?
+                              (dst_block->pc - dst_block->_cs) :
+                              ((dst_block->pc - dst_block->_cs) & 0xffff);
+        patch_link_ret_pc(link, ret_pc);
+    }
     codegen_active_links++;
 
     /* Insert link into destination block's incoming link list. */
@@ -752,7 +767,7 @@ codegen_unlink_block(codeblock_t *block)
         }
         link->target_block = BLOCK_INVALID;
         if (pred_block->exit_type == BLOCK_EXIT_RET)
-            link->target_pc = BLOCK_PC_INVALID;
+            patch_link_ret_pc(link, BLOCK_PC_INVALID);
         if (codegen_active_links > 0)
             codegen_active_links--;
         codegen_stats.unlinks++;
@@ -775,11 +790,12 @@ codegen_unlink_block(codeblock_t *block)
         if (block->links[i].jmp_disp_ptr && block->links[i].unlinked_target) {
             patch_jmp_disp(block->links[i].jmp_disp_ptr, block->links[i].unlinked_target);
         }
-        block->links[i].jmp_disp_ptr = NULL;
-        block->links[i].unlinked_target = NULL;
-        block->links[i].target_pc = BLOCK_PC_INVALID;
-        block->links[i].prev_link = LINK_NONE;
-        block->links[i].next_link = LINK_NONE;
+        block->links[i].jmp_disp_ptr      = NULL;
+        block->links[i].target_pc_imm_ptr = NULL;
+        block->links[i].unlinked_target   = NULL;
+        block->links[i].target_pc         = BLOCK_PC_INVALID;
+        block->links[i].prev_link         = LINK_NONE;
+        block->links[i].next_link         = LINK_NONE;
     }
     block->exit_type = BLOCK_EXIT_NONE;
     block->exit_cond = 0;

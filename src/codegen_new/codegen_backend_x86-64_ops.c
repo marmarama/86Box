@@ -369,6 +369,33 @@ host_x86_CMP32_BASE_OFFSET_IMM(codeblock_t *block, int base_reg, int offset, int
 }
 
 void
+host_x86_CMP8_BASE_OFFSET_IMM(codeblock_t *block, int base_reg, int offset, uint8_t imm_data)
+{
+    if (offset >= -128 && offset <= 127) {
+        codegen_alloc_bytes(block, 5);
+        if (base_reg & 8)
+            codegen_addbyte(block, rex_byte(0, 0, 0, base_reg));
+        if ((base_reg & 7) == 4) {
+            codegen_addbyte4(block, 0x80, 0x40 | RM_OP_CMP | (base_reg & 7), 0x24, offset);
+        } else {
+            codegen_addbyte3(block, 0x80, 0x40 | RM_OP_CMP | (base_reg & 7), offset);
+        }
+        codegen_addbyte(block, imm_data);
+    } else {
+        codegen_alloc_bytes(block, 8);
+        if (base_reg & 8)
+            codegen_addbyte(block, rex_byte(0, 0, 0, base_reg));
+        if ((base_reg & 7) == 4) {
+            codegen_addbyte3(block, 0x80, 0x80 | RM_OP_CMP | (base_reg & 7), 0x24);
+        } else {
+            codegen_addbyte2(block, 0x80, 0x80 | RM_OP_CMP | (base_reg & 7));
+        }
+        codegen_addlong(block, offset);
+        codegen_addbyte(block, imm_data);
+    }
+}
+
+void
 host_x86_CMP8_REG_REG(codeblock_t *block, int src_reg_a, int src_reg_b)
 {
     codegen_alloc_bytes(block, 3);
@@ -1943,6 +1970,34 @@ host_x86_TEST32_REG_IMM(codeblock_t *block, int dst_reg, uint32_t imm_data)
             codegen_addbyte(block, rex_byte(0, 0, 0, dst_reg));
         codegen_addbyte2(block, 0xf7, 0xc0 | (dst_reg & 7)); /*TEST dst_reg, imm_data*/
         codegen_addlong(block, imm_data);
+    }
+}
+void
+host_x86_TEST16_BASE_OFFSET_IMM(codeblock_t *block, int base_reg, int offset, uint16_t imm_data)
+{
+    if (offset >= -128 && offset <= 127) {
+        codegen_alloc_bytes(block, 7);
+        codegen_addbyte(block, 0x66);
+        if (base_reg & 8)
+            codegen_addbyte(block, rex_byte(0, 0, 0, base_reg));
+        if ((base_reg & 7) == 4) {
+            codegen_addbyte4(block, 0xf7, 0x40 | (base_reg & 7), 0x24, offset);
+        } else {
+            codegen_addbyte3(block, 0xf7, 0x40 | (base_reg & 7), offset);
+        }
+        codegen_addword(block, imm_data);
+    } else {
+        codegen_alloc_bytes(block, 10);
+        codegen_addbyte(block, 0x66);
+        if (base_reg & 8)
+            codegen_addbyte(block, rex_byte(0, 0, 0, base_reg));
+        if ((base_reg & 7) == 4) {
+            codegen_addbyte3(block, 0xf7, 0x80 | (base_reg & 7), 0x24);
+        } else {
+            codegen_addbyte2(block, 0xf7, 0x80 | (base_reg & 7));
+        }
+        codegen_addlong(block, offset);
+        codegen_addword(block, imm_data);
     }
 }
 

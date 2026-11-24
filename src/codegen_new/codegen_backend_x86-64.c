@@ -665,12 +665,13 @@ codegen_backend_init(void)
     codegen_alloc_bytes(block, 1536);
     codegen_dispatch_stub = &block_write_data[block_pos];
 
-    int exit_disp    = (int) offsetof(cpu_state_t, exit_request) - 128;
-    int abrt_disp    = (int) offsetof(cpu_state_t, abrt) - 128;
-    int flags_disp   = (int) offsetof(cpu_state_t, flags) - 128;
-    int pc_disp      = (int) offsetof(cpu_state_t, pc) - 128;
-    int cs_base_disp = (int) offsetof(cpu_state_t, seg_cs.base) - 128;
-    int cs_acc_disp  = (int) offsetof(cpu_state_t, seg_cs.access) - 128;
+    int exit_disp        = (int) offsetof(cpu_state_t, exit_request) - 128;
+    int abrt_disp        = (int) offsetof(cpu_state_t, abrt) - 128;
+    int flags_disp       = (int) offsetof(cpu_state_t, flags) - 128;
+    int int_pending_disp = (int) offsetof(cpu_state_t, pic_int_pending) - 128;
+    int pc_disp          = (int) offsetof(cpu_state_t, pc) - 128;
+    int cs_base_disp     = (int) offsetof(cpu_state_t, seg_cs.base) - 128;
+    int cs_acc_disp      = (int) offsetof(cpu_state_t, seg_cs.access) - 128;
 
     /* 1. Cycle & asynchronous event / state checks */
     host_x86_CMP32_REG_IMM(block, REG_R14, 0);
@@ -689,9 +690,7 @@ codegen_backend_init(void)
     uint32_t *miss_tflag = host_x86_JNZ_long(block);
     host_x86_TEST32_REG_IMM(block, REG_EAX, I_FLAG);
     uint8_t *irq_disabled = host_x86_JZ_short(block);
-    host_x86_MOV64_REG_IMM(block, REG_R11, (uint64_t) (uintptr_t) &pic.int_pending);
-    host_x86_MOV16_REG_BASE_OFFSET(block, REG_AX, REG_R11, 0);
-    host_x86_TEST32_REG_IMM(block, REG_EAX, 0xff);
+    host_x86_CMP8_BASE_OFFSET_IMM(block, REG_RBP, int_pending_disp, 0);
     uint32_t *miss_irq = host_x86_JNZ_long(block);
     *irq_disabled = (uint8_t) ((uintptr_t) &block_write_data[block_pos] - (uintptr_t) (irq_disabled + 1));
 

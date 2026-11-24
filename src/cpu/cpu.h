@@ -372,19 +372,26 @@ typedef struct {
 #ifdef FPU_CYCLES
     int _fpu_cycles;
 #endif
-    int _in_smm;
 
     uint32_t last_block_nr;
     uint32_t last_exit_idx;
 
-    uint16_t npxs;
-    uint16_t npxc;
+    /* Hot exit-check fields kept within [RBP-128..RBP+127] (offset < 256) so
+       JIT block exits encode compact disp8 checks with zero external loads. */
+    uint32_t exit_request;
+    uint16_t flags;
+    uint8_t  pic_int_pending;
 
     double ST[8];
 
     uint16_t MM_w4[8];
 
     MMX_REG MM[8];
+
+    int      _in_smm;
+    uint16_t npxs;
+    uint16_t npxc;
+    uint16_t eflags;
 
 #ifdef USE_NEW_DYNAREC
 #    if (defined(__APPLE__) && defined(__aarch64__)) || defined(__aarch64__) || defined(__loongarch_lp64)
@@ -413,9 +420,6 @@ typedef struct {
         uint32_t l;
         uint16_t w;
     } CR0;
-
-    uint16_t flags;
-    uint16_t eflags;
 
     uint32_t _smbase;
 
@@ -448,7 +452,6 @@ typedef struct {
     int sf_exc;
 #endif
 
-    uint32_t exit_request;
     /* Runtime guest-instruction counter for the lockstep verifier. */
     uint32_t verify_insns;
 } cpu_state_t;
