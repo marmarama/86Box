@@ -979,7 +979,7 @@ dynarec_link_previous_block(codeblock_t *dst_block, uint32_t prev_block_nr, int 
                 !((src_block->status ^ dst_block->status) & (CPU_STATUS_FLAGS | CPU_STATUS_NOTFLATDS | CPU_STATUS_NOTFLATSS)) &&
                 !(src_block->status & ~dst_block->status & (CPU_STATUS_FPU_DISABLED | CPU_STATUS_FPU_UINT64)) &&
                 !(src_block->flags & CODEBLOCK_IN_DIRTY_LIST) &&
-                !(dst_block->flags & CODEBLOCK_STATIC_TOP) &&
+                codegen_static_top_link_ready(src_block, dst_block) &&
                 !(dst_block->flags & CODEBLOCK_IN_DIRTY_LIST)) {
                 codegen_link_exit(src_block, exit_idx, dst_block);
                 if (src_block->links[exit_idx].target_block != BLOCK_INVALID) {

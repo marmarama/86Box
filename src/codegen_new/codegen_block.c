@@ -46,6 +46,7 @@ int      codegen_last_flags_op = FLAGS_INVALID;
 int      codegen_fpu_entered    = 0;
 int      codegen_mmx_entered    = 0;
 int      codegen_fpu_has_uint64 = 0;
+int      codegen_fpu_top_unpredictable = 0;
 int      codegen_fpu_loaded_iq[8];
 x86seg  *op_ea_seg;
 int      op_ssegs;
@@ -541,6 +542,9 @@ codegen_link_allowed(const codeblock_t *src_block, const codeblock_t *dst_block)
     if ((src_block->status & ~dst_block->status) & (CPU_STATUS_FPU_DISABLED | CPU_STATUS_FPU_UINT64))
         return 0;
 
+    if (!codegen_static_top_link_ready(src_block, dst_block))
+        return 0;
+
     /* A block spanning two pages requires physical address translation and dirty
        checks on its second page in exec386_dynarec_dyn. Disallow direct links. */
     if (dst_block->page_mask2 != 0)
@@ -699,7 +703,7 @@ codegen_link_exit(codeblock_t *src_block, int exit_idx, codeblock_t *dst_block)
     }
 
     /* Compute target host code address. */
-    uint8_t *target_code = &dst_block->data[dst_block->direct_entry_pos];
+    uint8_t *target_code = &dst_block->data[codegen_link_entry_pos(src_block, dst_block)];
 
     /* Refuse link if rel32 displacement exceeds int32_t range. */
     intptr_t delta = (intptr_t) ((const uint8_t *) target_code - ((const uint8_t *) link->jmp_disp_ptr + 4));
@@ -1026,8 +1030,12 @@ codegen_block_start_recompile(codeblock_t *block)
         codegen_dump_exec_block(block, 1);
 
     codegen_unlink_block(block);
+    block->flags &= ~CODEBLOCK_STATIC_EXIT_TOP;
+    block->direct_entry_pos  = BLOCK_START;
+    block->checked_entry_pos = BLOCK_START;
     block->exit_type         = BLOCK_EXIT_NONE;
     block->exit_cond         = 0;
+    block->exit_top          = 0;
     block->exec_count        = 0;
     block->host_tsc_total    = 0;
     block->host_tsc_callouts = 0;
@@ -1067,6 +1075,7 @@ codegen_block_start_recompile(codeblock_t *block)
     codegen_fpu_entered    = !(block->status & CPU_STATUS_FPU_DISABLED);
     codegen_mmx_entered    = 0;
     codegen_fpu_has_uint64 = (block->status & CPU_STATUS_FPU_UINT64) != 0;
+    codegen_fpu_top_unpredictable = 0;
 
     codegen_fpu_loaded_iq[0] = codegen_fpu_loaded_iq[1] = codegen_fpu_loaded_iq[2] = codegen_fpu_loaded_iq[3] = codegen_fpu_loaded_iq[4] = codegen_fpu_loaded_iq[5] = codegen_fpu_loaded_iq[6] = codegen_fpu_loaded_iq[7] = 0;
 
@@ -1261,8 +1270,11 @@ codegen_block_end_recompile(codeblock_t *block)
     /* Pure integer/system blocks never emit UOP_FP_ENTER or IREG_ST_i64 ops,
        so mark them compatible with any FPU_DISABLED / FPU_UINT64 state. */
     if (!(block->flags & CODEBLOCK_HAS_FPU)) {
-        block->flags &= ~CODEBLOCK_STATIC_TOP;
+        block->flags &= ~(CODEBLOCK_STATIC_TOP | CODEBLOCK_STATIC_EXIT_TOP);
         block->status |= CPU_STATUS_FPU_DISABLED | CPU_STATUS_FPU_UINT64;
+    } else if ((block->flags & CODEBLOCK_STATIC_TOP) && !codegen_fpu_top_unpredictable) {
+        block->exit_top = cpu_state.TOP & 7;
+        block->flags |= CODEBLOCK_STATIC_EXIT_TOP;
     }
 
     codegen_accumulate_flush(ir_data);

@@ -825,8 +825,20 @@ codegen_backend_init(void)
 
     host_x86_MOV16_REG_BASE_OFFSET(block, REG_CX, REG_R10, offsetof(codeblock_t, flags));
     host_x86_MOVZX_REG_32_16(block, REG_ECX, REG_CX);
-    host_x86_TEST32_REG_IMM(block, REG_ECX, CODEBLOCK_STATIC_TOP | CODEBLOCK_IN_DIRTY_LIST | CODEBLOCK_HAS_FPU);
+    host_x86_TEST32_REG_IMM(block, REG_ECX, CODEBLOCK_IN_DIRTY_LIST);
     uint32_t *miss_flags1 = host_x86_JNZ_long(block);
+    host_x86_TEST32_REG_IMM(block, REG_ECX, CODEBLOCK_STATIC_TOP);
+    uint8_t  *skip_static_top = host_x86_JZ_short(block);
+    host_x86_MOV32_REG_BASE_OFFSET(block, REG_EAX, REG_RBP, (int) offsetof(cpu_state_t, TOP) - 128);
+    host_x86_AND32_REG_IMM(block, REG_EAX, 7);
+    _Static_assert(offsetof(codeblock_t, TOP) == offsetof(codeblock_t, ins) + 1,
+                   "TOP byte offset assumption");
+    host_x86_MOV32_REG_BASE_OFFSET(block, REG_R8, REG_R10, offsetof(codeblock_t, ins));
+    host_x86_SHR32_IMM(block, REG_R8, 8);
+    host_x86_AND32_REG_IMM(block, REG_R8, 7);
+    host_x86_CMP32_REG_REG(block, REG_EAX, REG_R8);
+    uint32_t *miss_static_top = host_x86_JNZ_long(block);
+    *skip_static_top = (uint8_t) ((uintptr_t) &block_write_data[block_pos] - (uintptr_t) (skip_static_top + 1));
     host_x86_TEST32_REG_IMM(block, REG_ECX, CODEBLOCK_WAS_RECOMPILED);
     uint32_t *miss_flags2 = host_x86_JZ_long(block);
     _Static_assert(offsetof(codeblock_t, dirty_list_recompile_hits) == offsetof(codeblock_t, ins) + 3,
@@ -887,6 +899,7 @@ codegen_backend_init(void)
             patch_disp32(miss_pm2_null, &block_write_data[block_pos]);
         } else if (i == STUB_MISS_FLAGS1) {
             patch_disp32(miss_flags1_bm, &block_write_data[block_pos]);
+            patch_disp32(miss_static_top, &block_write_data[block_pos]);
         }
         host_x86_MOV32_REG_IMM(block, REG_ECX, (uint32_t) i);
         to_dispatch_slow[i] = host_x86_JMP_long(block);
@@ -994,6 +1007,14 @@ codegen_backend_prologue(codeblock_t *block)
 {
     codegen_mem_slowpath_reset();
     block_pos = BLOCK_START; /*Entry code*/
+    block->checked_entry_pos = block_pos;
+    if ((block->flags & (CODEBLOCK_HAS_FPU | CODEBLOCK_STATIC_TOP)) == (CODEBLOCK_HAS_FPU | CODEBLOCK_STATIC_TOP)) {
+        int top_disp = (int) offsetof(cpu_state_t, TOP) - 128;
+        host_x86_MOV32_REG_BASE_OFFSET(block, REG_EAX, REG_RBP, top_disp);
+        host_x86_AND32_REG_IMM(block, REG_EAX, 7);
+        host_x86_CMP32_REG_IMM(block, REG_EAX, block->TOP);
+        host_x86_JNZ(block, codegen_exit_rout);
+    }
     block->direct_entry_pos = block_pos;
     if (codegen_dump_is_active() || codegen_profile_active || codegen_hang_detect_active) {
         int cycles_disp = (int) offsetof(cpu_state_t, _cycles) - 128;
@@ -1005,8 +1026,9 @@ codegen_backend_prologue(codeblock_t *block)
 #endif
         host_x86_CALL(block, (void *) codegen_dump_enter_block);
     }
-    if (block->flags & CODEBLOCK_HAS_FPU) {
-        host_x86_MOV32_REG_ABS(block, REG_EAX, &cpu_state.TOP);
+    if ((block->flags & (CODEBLOCK_HAS_FPU | CODEBLOCK_STATIC_TOP)) == CODEBLOCK_HAS_FPU) {
+        int top_disp = (int) offsetof(cpu_state_t, TOP) - 128;
+        host_x86_MOV32_REG_BASE_OFFSET(block, REG_EAX, REG_RBP, top_disp);
         host_x86_SUB32_REG_IMM(block, REG_EAX, block->TOP);
         host_x86_MOV32_BASE_OFFSET_REG(block, REG_RSP, IREG_TOP_diff_stack_offset, REG_EAX);
     }

@@ -858,15 +858,18 @@ codegen_skip:
         CPU_BLOCK_END();
     else if (block->ins >= MAX_INSTRUCTION_COUNT && !codegen_ss_loaded)
         CPU_BLOCK_END();
-    else if ((op_table == x86_dynarec_opcodes_0f &&
-              (opcode == 0x22 || opcode == 0x06 || opcode == 0x05 || opcode == 0x07 ||
-               (opcode == 0x01 && (fetchdat & 0x38) == 0x30) ||
-               (opcode == 0xae && (fetchdat & 0x38) == 0x08))) ||
-             (is_fpu &&
-              ((opcode == 0xdd && (fetchdat & 0x38) == 0x20) ||
-               (opcode == 0xdf && ((fetchdat & 0x38) == 0x20 || (fetchdat & 0x38) == 0x28))))) {
-        /* End the block on instructions that may change CR0.EM/TS or introduce
-           TAG_UINT64 so subsequent instructions re-enter with refreshed cpu_cur_status. */
+    if ((op_table == x86_dynarec_opcodes_0f &&
+         (opcode == 0x22 || opcode == 0x06 || opcode == 0x05 || opcode == 0x07 ||
+          (opcode == 0x01 && (fetchdat & 0x38) == 0x30) ||
+          (opcode == 0xae && (fetchdat & 0x38) == 0x08))) ||
+        (is_fpu &&
+         (((opcode == 0xd9 || opcode == 0xdd) && (fetchdat & 0x38) == 0x20 && (fetchdat & 0xc0) != 0xc0) ||
+          (opcode == 0xdf && ((fetchdat & 0x38) == 0x20 || (fetchdat & 0x38) == 0x28))))) {
+        /* End the block on instructions that may change CR0.EM/TS, load FPU TOP
+           from memory (FLDENV/FRSTOR/FXRSTOR), or introduce TAG_UINT64. */
+        if ((op_table == x86_dynarec_opcodes_0f && opcode == 0xae && (fetchdat & 0x38) == 0x08) ||
+            (is_fpu && (opcode == 0xd9 || opcode == 0xdd) && (fetchdat & 0x38) == 0x20 && (fetchdat & 0xc0) != 0xc0))
+            codegen_fpu_top_unpredictable = 1;
         CPU_BLOCK_END();
     }
 

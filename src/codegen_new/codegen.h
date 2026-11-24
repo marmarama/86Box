@@ -114,8 +114,10 @@ typedef struct codeblock_t {
 
     /* Direct block chaining data */
     uint16_t direct_entry_pos;
+    uint16_t checked_entry_pos;
     uint8_t  exit_type;
     uint8_t  exit_cond;
+    uint8_t  exit_top;
     codeblock_link_t links[CODEBLOCK_MAX_EXITS];
     uint32_t first_incoming_link;
 
@@ -162,6 +164,8 @@ extern uint8_t *block_write_data;
 #define CODEBLOCK_IN_DIRTY_LIST 0x40
 /*Code block is not inlining immediate parameters, parameters must be fetched from memory*/
 #define CODEBLOCK_NO_IMMEDIATES 0x80
+/*Code block exits along all paths with a fixed static FPU TOP in block->exit_top*/
+#define CODEBLOCK_STATIC_EXIT_TOP 0x100
 
 #define BLOCK_PC_INVALID        0xffffffff
 
@@ -499,6 +503,26 @@ is_zf_flags_res_op(int flags_op)
 extern int codegen_fpu_entered;
 extern int codegen_mmx_entered;
 extern int codegen_fpu_has_uint64;
+extern int codegen_fpu_top_unpredictable;
+
+static inline int
+codegen_static_top_link_ready(const codeblock_t *src_block, const codeblock_t *dst_block)
+{
+    if (!(dst_block->flags & CODEBLOCK_STATIC_TOP))
+        return 1;
+    if ((src_block->flags & CODEBLOCK_STATIC_EXIT_TOP) && src_block->exit_top == dst_block->TOP)
+        return 1;
+    return dst_block->checked_entry_pos != dst_block->direct_entry_pos;
+}
+
+static inline uint16_t
+codegen_link_entry_pos(const codeblock_t *src_block, const codeblock_t *dst_block)
+{
+    if ((dst_block->flags & CODEBLOCK_STATIC_TOP) &&
+        !((src_block->flags & CODEBLOCK_STATIC_EXIT_TOP) && src_block->exit_top == dst_block->TOP))
+        return dst_block->checked_entry_pos;
+    return dst_block->direct_entry_pos;
+}
 
 extern int codegen_fpu_loaded_iq[8];
 extern int codegen_reg_loaded[8];
