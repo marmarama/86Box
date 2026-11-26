@@ -787,7 +787,8 @@ codegen_FRNDINT(codeblock_t *block, uop_t *uop)
     int src_size_a = IREG_GET_SIZE(uop->src_reg_a_real);
 
     if (REG_IS_D(dest_size) && REG_IS_D(src_size_a) && host_has_sse41) {
-        int rc = (cpu_state.npxc >> 10) & 3;
+        /* Read block->status: a block-ending FLDCW/FLDENV/FRSTOR runs during decode before IR compile. */
+        int rc = (block->status & CPU_STATUS_FPU_RC_MASK) >> CPU_STATUS_FPU_RC_SHIFT;
         host_x86_ROUNDSD_XREG_XREG(block, dest_reg, src_reg_a, rc | 0x08);
     }
 #    ifdef RECOMPILER_DEBUG
@@ -1952,7 +1953,8 @@ codegen_MOV_DOUBLE_IMM(codeblock_t *block, uop_t *uop)
 static void
 emit_cvtsd_to_int(codeblock_t *block, int is_64, int dst_gpr, int src_xmm)
 {
-    int rc = (cpu_state.npxc >> 10) & 3;
+    /* Read block->status: a block-ending FLDCW/FLDENV/FRSTOR runs during decode before IR compile. */
+    int rc = (block->status & CPU_STATUS_FPU_RC_MASK) >> CPU_STATUS_FPU_RC_SHIFT;
 
     switch (rc) {
         case 0: /* Nearest (host MXCSR default) */

@@ -137,10 +137,13 @@ ropFSTP(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), uint32_t fetc
     int dest_reg = fetchdat & 7;
 
     uop_FP_ENTER(ir);
-    uop_MOV(ir, IREG_ST(dest_reg), IREG_ST(0));
-    if (codegen_fpu_has_uint64)
-        uop_MOV(ir, IREG_ST_i64(dest_reg), IREG_ST_i64(0));
-    uop_MOV(ir, IREG_tag(dest_reg), IREG_tag(0));
+    if (dest_reg != 0) {
+        uop_MOV(ir, IREG_ST(dest_reg), IREG_ST(0));
+        if (codegen_fpu_has_uint64)
+            uop_MOV(ir, IREG_ST_i64(dest_reg), IREG_ST_i64(0));
+        uop_MOV(ir, IREG_tag(dest_reg), IREG_tag(0));
+    }
+    uop_MOV_IMM(ir, IREG_tag(0), TAG_EMPTY);
     fpu_POP(block, ir);
 
     return op_pc;

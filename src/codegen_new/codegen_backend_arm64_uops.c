@@ -645,7 +645,8 @@ codegen_FRNDINT(codeblock_t *block, uop_t *uop)
     int src_size_a = IREG_GET_SIZE(uop->src_reg_a_real);
 
     if (REG_IS_D(dest_size) && REG_IS_D(src_size_a)) {
-        host_arm64_FRINT_D(block, dest_reg, src_reg_a, (cpu_state.npxc >> 10) & 3);
+        int rc = (block->status & CPU_STATUS_FPU_RC_MASK) >> CPU_STATUS_FPU_RC_SHIFT;
+        host_arm64_FRINT_D(block, dest_reg, src_reg_a, rc);
     } else
         fatal("codegen_FRNDINT %02x %02x\n", uop->dest_reg_a_real, uop->src_reg_a_real);
 

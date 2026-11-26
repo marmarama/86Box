@@ -107,6 +107,7 @@ ropFADDP(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), uint32_t fet
     uop_FADD(ir, IREG_ST(dest_reg), IREG_ST(dest_reg), IREG_ST(0));
     uop_FROUND_PC(ir, IREG_ST(dest_reg));
     uop_MOV_IMM(ir, IREG_tag(dest_reg), TAG_VALID);
+    uop_MOV_IMM(ir, IREG_tag(0), TAG_EMPTY);
     fpu_POP(block, ir);
 
     return op_pc;
@@ -139,6 +140,7 @@ ropFCOMP(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), uint32_t fet
 {
     uop_FP_ENTER(ir);
     fpu_emit_fcom(ir, fetchdat & 7);
+    uop_MOV_IMM(ir, IREG_tag(0), TAG_EMPTY);
     fpu_POP(block, ir);
 
     return op_pc;
@@ -148,6 +150,8 @@ ropFCOMPP(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), UNUSED(uint
 {
     uop_FP_ENTER(ir);
     fpu_emit_fcom(ir, 1);
+    uop_MOV_IMM(ir, IREG_tag(0), TAG_EMPTY);
+    uop_MOV_IMM(ir, IREG_tag(1), TAG_EMPTY);
     fpu_POP2(block, ir);
 
     return op_pc;
@@ -210,6 +214,7 @@ ropFDIVP(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), uint32_t fet
     uop_FDIV(ir, IREG_ST(dest_reg), IREG_ST(dest_reg), IREG_ST(0));
     uop_FROUND_PC(ir, IREG_ST(dest_reg));
     uop_MOV_IMM(ir, IREG_tag(dest_reg), TAG_VALID);
+    uop_MOV_IMM(ir, IREG_tag(0), TAG_EMPTY);
     fpu_POP(block, ir);
 
     return op_pc;
@@ -223,6 +228,7 @@ ropFDIVRP(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), uint32_t fe
     uop_FDIV(ir, IREG_ST(dest_reg), IREG_ST(0), IREG_ST(dest_reg));
     uop_FROUND_PC(ir, IREG_ST(dest_reg));
     uop_MOV_IMM(ir, IREG_tag(dest_reg), TAG_VALID);
+    uop_MOV_IMM(ir, IREG_tag(0), TAG_EMPTY);
     fpu_POP(block, ir);
 
     return op_pc;
@@ -261,6 +267,7 @@ ropFMULP(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), uint32_t fet
     uop_FMUL(ir, IREG_ST(dest_reg), IREG_ST(dest_reg), IREG_ST(0));
     uop_FROUND_PC(ir, IREG_ST(dest_reg));
     uop_MOV_IMM(ir, IREG_tag(dest_reg), TAG_VALID);
+    uop_MOV_IMM(ir, IREG_tag(0), TAG_EMPTY);
     fpu_POP(block, ir);
 
     return op_pc;
@@ -323,6 +330,7 @@ ropFSUBP(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), uint32_t fet
     uop_FSUB(ir, IREG_ST(dest_reg), IREG_ST(dest_reg), IREG_ST(0));
     uop_FROUND_PC(ir, IREG_ST(dest_reg));
     uop_MOV_IMM(ir, IREG_tag(dest_reg), TAG_VALID);
+    uop_MOV_IMM(ir, IREG_tag(0), TAG_EMPTY);
     fpu_POP(block, ir);
 
     return op_pc;
@@ -336,6 +344,7 @@ ropFSUBRP(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), uint32_t fe
     uop_FSUB(ir, IREG_ST(dest_reg), IREG_ST(0), IREG_ST(dest_reg));
     uop_FROUND_PC(ir, IREG_ST(dest_reg));
     uop_MOV_IMM(ir, IREG_tag(dest_reg), TAG_VALID);
+    uop_MOV_IMM(ir, IREG_tag(0), TAG_EMPTY);
     fpu_POP(block, ir);
 
     return op_pc;
@@ -354,6 +363,7 @@ ropFUCOMP(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), uint32_t fe
 {
     uop_FP_ENTER(ir);
     fpu_emit_fcom(ir, fetchdat & 7);
+    uop_MOV_IMM(ir, IREG_tag(0), TAG_EMPTY);
     fpu_POP(block, ir);
 
     return op_pc;
@@ -363,6 +373,8 @@ ropFUCOMPP(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), UNUSED(uin
 {
     uop_FP_ENTER(ir);
     fpu_emit_fcom(ir, 1);
+    uop_MOV_IMM(ir, IREG_tag(0), TAG_EMPTY);
+    uop_MOV_IMM(ir, IREG_tag(1), TAG_EMPTY);
     fpu_POP2(block, ir);
 
     return op_pc;
@@ -419,6 +431,7 @@ ropFUCOMPP(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), UNUSED(uin
         uop_FCOM(ir, IREG_temp1_W, IREG_ST(0), IREG_temp0_D);                                  \
         uop_AND_IMM(ir, IREG_NPXS, IREG_NPXS, ~(FPU_SW_C0 | FPU_SW_C2 | FPU_SW_C3));           \
         uop_OR(ir, IREG_NPXS, IREG_NPXS, IREG_temp1_W);                                        \
+        uop_MOV_IMM(ir, IREG_tag(0), TAG_EMPTY);                                               \
         fpu_POP(block, ir);                                                                    \
                                                                                                \
         return op_pc + 1;                                                                      \
@@ -568,6 +581,7 @@ ropF_arith_mem(d, uop_MEM_LOAD_DOUBLE)
         uop_FCOM(ir, IREG_temp1_W, IREG_ST(0), IREG_temp0_D);                                  \
         uop_AND_IMM(ir, IREG_NPXS, IREG_NPXS, ~(FPU_SW_C0 | FPU_SW_C2 | FPU_SW_C3));           \
         uop_OR(ir, IREG_NPXS, IREG_NPXS, IREG_temp1_W);                                        \
+        uop_MOV_IMM(ir, IREG_tag(0), TAG_EMPTY);                                               \
         fpu_POP(block, ir);                                                                    \
                                                                                                \
         return op_pc + 1;                                                                      \

@@ -1552,7 +1552,7 @@ codegen_FRNDINT(codeblock_t *block, uop_t *uop)
     int src_size_a = IREG_GET_SIZE(uop->src_reg_a_real);
 
     if (REG_IS_D(dest_size) && REG_IS_D(src_size_a)) {
-        switch ((cpu_state.npxc >> 10) & 3) {
+        switch ((block->status & CPU_STATUS_FPU_RC_MASK) >> CPU_STATUS_FPU_RC_SHIFT) {
             case 0:
                 host_loong64_FTINTRNE_L_D(block, REG_V_TEMP, src_reg_a);
                 break;
