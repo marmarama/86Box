@@ -79,7 +79,7 @@ static inline void
 peephole_release_src_reg(ir_reg_t ir_reg)
 {
     if (ir_reg.reg != IREG_INVALID) {
-        reg_version_t *src_regv = &reg_version[IREG_GET_REG(ir_reg.reg)][ir_reg.version];
+        reg_version_t *src_regv = &reg_version[ir_reg.version][IREG_GET_REG(ir_reg.reg)];
         src_regv->refcount--;
         if (!src_regv->refcount && ir_reg.version > 0 && !(src_regv->flags & REG_FLAGS_REQUIRED))
             add_to_dead_list(src_regv, IREG_GET_REG(ir_reg.reg), ir_reg.version);
@@ -97,7 +97,7 @@ invalidate_dead_uop(uop_t *uop)
 {
     if (uop->dest_reg_a.reg != IREG_INVALID) {
         int dreg = IREG_GET_REG(uop->dest_reg_a.reg);
-        reg_version_t *dest_regv = &reg_version[dreg][uop->dest_reg_a.version];
+        reg_version_t *dest_regv = &reg_version[uop->dest_reg_a.version][dreg];
         dest_regv->flags &= ~REG_FLAGS_REQUIRED;
         dest_regv->flags |= REG_FLAGS_DEAD;
     }
@@ -225,8 +225,8 @@ codegen_ir_optimize_liveness(ir_data_t *ir)
         if (uop->dest_reg_a.reg != IREG_INVALID) {
             int dreg       = IREG_GET_REG(uop->dest_reg_a.reg);
             int version    = uop->dest_reg_a.version;
-            int refcount   = reg_version[dreg][version].refcount;
-            int required   = (reg_version[dreg][version].flags & REG_FLAGS_REQUIRED) != 0;
+            int refcount   = reg_version[version][dreg].refcount;
+            int required   = (reg_version[version][dreg].flags & REG_FLAGS_REQUIRED) != 0;
             int flags_live = flags_barrier_live | flags_ir_live;
 
             if (dreg == IREG_flags_op) {
@@ -1237,7 +1237,7 @@ codegen_ir_compile(ir_data_t *ir, codeblock_t *block)
             codegen_stats.interp_fallback_compiled++;
 
 #ifdef CODEGEN_BACKEND_HAS_MOV_IMM
-        if ((uop->type & UOP_MASK) == (UOP_MOV_IMM & UOP_MASK) && reg_is_integer(uop->dest_reg_a) && !codegen_reg_is_loaded(uop->dest_reg_a) && reg_version[IREG_GET_REG(uop->dest_reg_a.reg)][uop->dest_reg_a.version].refcount <= 0) {
+        if ((uop->type & UOP_MASK) == (UOP_MOV_IMM & UOP_MASK) && reg_is_integer(uop->dest_reg_a) && !codegen_reg_is_loaded(uop->dest_reg_a) && reg_version[uop->dest_reg_a.version][IREG_GET_REG(uop->dest_reg_a.reg)].refcount <= 0) {
             /*Special case for UOP_MOV_IMM - if destination not already in host register
               and won't be used again then just store directly to memory*/
             if (dump_on)
@@ -1248,7 +1248,7 @@ codegen_ir_compile(ir_data_t *ir, codeblock_t *block)
                 dump_host_ends[c] = codegen_dump_get_pos(block_pos);
         } else
 #endif
-            if ((uop->type & UOP_MASK) == (UOP_MOV & UOP_MASK) && reg_version[IREG_GET_REG(uop->src_reg_a.reg)][uop->src_reg_a.version].refcount <= 1 && reg_is_integer(uop->src_reg_a) == reg_is_integer(uop->dest_reg_a)) {
+            if ((uop->type & UOP_MASK) == (UOP_MOV & UOP_MASK) && reg_version[uop->src_reg_a.version][IREG_GET_REG(uop->src_reg_a.reg)].refcount <= 1 && reg_is_integer(uop->src_reg_a) == reg_is_integer(uop->dest_reg_a)) {
             /*Special case for UOP_MOV - if source register won't be used again then
               just rename it to dest register instead of moving*/
             codegen_reg_alloc_register(invalid_ir_reg, uop->src_reg_a, invalid_ir_reg, invalid_ir_reg);

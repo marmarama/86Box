@@ -1,4 +1,5 @@
 #include <stdint.h>
+#include <string.h>
 #include <86box/86box.h>
 #include "cpu.h"
 #include <86box/mem.h>
@@ -14,7 +15,7 @@ int      max_version_refcount;
 uint32_t reg_dead_list = 0;
 
 uint16_t      reg_last_version[IREG_COUNT];
-reg_version_t reg_version[IREG_COUNT][2048];
+reg_version_t reg_version[REG_VERSION_SLOTS][REG_VERSION_STRIDE];
 
 ir_reg_t invalid_ir_reg = { IREG_INVALID };
 
@@ -217,7 +218,7 @@ codegen_reg_mark_as_required(void)
             continue;
 
         if (last_version > 0)
-            reg_version[reg][last_version].flags |= REG_FLAGS_REQUIRED;
+            reg_version[last_version][reg].flags |= REG_FLAGS_REQUIRED;
     }
     dirty_ir_regs[0] = dirty_ir_regs[1] = 0;
 }
@@ -265,11 +266,8 @@ codegen_reg_reset(void)
 
     dirty_ir_regs[0] = dirty_ir_regs[1] = 0;
 
-    for (c = 0; c < IREG_COUNT; c++) {
-        reg_last_version[c]        = 0;
-        reg_version[c][0].refcount = 0;
-        reg_version[c][0].flags    = 0;
-    }
+    memset(reg_last_version, 0, sizeof(reg_last_version));
+    memset(reg_version[0], 0, IREG_COUNT * sizeof(reg_version[0][0]));
     for (c = 0; c < CODEGEN_HOST_REGS; c++) {
         host_reg_set.regs[c]      = invalid_ir_reg;
         host_reg_set.dirty[c]     = 0;
@@ -288,7 +286,7 @@ codegen_reg_reset(void)
 static inline int
 ir_get_refcount(ir_reg_t ir_reg)
 {
-    return reg_version[IREG_GET_REG(ir_reg.reg)][ir_reg.version].refcount;
+    return reg_version[ir_reg.version][IREG_GET_REG(ir_reg.reg)].refcount;
 }
 
 static inline host_reg_set_t *
@@ -416,9 +414,9 @@ codegen_reg_writeback(host_reg_set_t *reg_set, codeblock_t *block, int c, int in
     int   ir_reg = IREG_GET_REG(reg_set->regs[c].reg);
     void *p      = ireg_data[ir_reg].p;
 
-    if (!reg_version[ir_reg][reg_set->regs[c].version].refcount &&
+    if (!reg_version[reg_set->regs[c].version][ir_reg].refcount &&
         (ireg_data[ir_reg].is_volatile ||
-         !(reg_version[ir_reg][reg_set->regs[c].version].flags & REG_FLAGS_REQUIRED))) {
+         !(reg_version[reg_set->regs[c].version][ir_reg].flags & REG_FLAGS_REQUIRED))) {
         if (invalidate) {
             reg_set->regs[c]      = invalid_ir_reg;
             reg_set->last_used[c] = 0;
@@ -622,7 +620,7 @@ alloc_dest_reg(ir_reg_t ir_reg, int dest_reference)
                   last valid version*/
                 int prev_version = ir_reg.version - 1;
                 while (prev_version >= 0) {
-                    const reg_version_t *regv = &reg_version[IREG_GET_REG(reg_set->regs[c].reg)][prev_version];
+                    const reg_version_t *regv = &reg_version[prev_version][IREG_GET_REG(reg_set->regs[c].reg)];
 
                     if (!(regv->flags & REG_FLAGS_DEAD) && regv->refcount == dest_reference) {
                         reg_set->locked |= (1 << c);
@@ -690,7 +688,7 @@ codegen_reg_alloc_victim(host_reg_set_t *reg_set, codeblock_t *block, ir_reg_t i
         int refcnt  = ir_get_refcount(reg_set->regs[i]);
 
         if (!refcnt) {
-            if (is_vol || !(reg_version[reg_idx][reg_set->regs[i].version].flags & REG_FLAGS_REQUIRED))
+            if (is_vol || !(reg_version[reg_set->regs[i].version][reg_idx].flags & REG_FLAGS_REQUIRED))
                 tier = 1;
             else if (!dirty)
                 tier = 2;
@@ -754,12 +752,12 @@ codegen_reg_alloc_read_reg(codeblock_t *block, ir_reg_t ir_reg, int *host_reg_id
         }
 
         if (!ir_reg_is_invalid(reg_set->regs[c]) && IREG_GET_REG(reg_set->regs[c].reg) == IREG_GET_REG(ir_reg.reg) && reg_set->regs[c].version <= ir_reg.version) {
-            reg_version[IREG_GET_REG(reg_set->regs[c].reg)][reg_set->regs[c].version].refcount++;
+            reg_version[reg_set->regs[c].version][IREG_GET_REG(reg_set->regs[c].reg)].refcount++;
             break;
         }
 
 #ifndef RELEASE_BUILD
-        if (!ir_reg_is_invalid(reg_set->regs[c]) && IREG_GET_REG(reg_set->regs[c].reg) == IREG_GET_REG(ir_reg.reg) && reg_version[IREG_GET_REG(reg_set->regs[c].reg)][reg_set->regs[c].version].refcount)
+        if (!ir_reg_is_invalid(reg_set->regs[c]) && IREG_GET_REG(reg_set->regs[c].reg) == IREG_GET_REG(ir_reg.reg) && reg_version[reg_set->regs[c].version][IREG_GET_REG(reg_set->regs[c].reg)].refcount)
             fatal("codegen_reg_alloc_read_reg - version mismatch!\n");
 #endif
     }
@@ -772,9 +770,9 @@ codegen_reg_alloc_read_reg(codeblock_t *block, ir_reg_t ir_reg, int *host_reg_id
     }
 
     reg_set->last_used[c] = ++reg_set->clock;
-    reg_version[IREG_GET_REG(reg_set->regs[c].reg)][reg_set->regs[c].version].refcount--;
+    reg_version[reg_set->regs[c].version][IREG_GET_REG(reg_set->regs[c].reg)].refcount--;
 #ifndef RELEASE_BUILD
-    if (reg_version[IREG_GET_REG(reg_set->regs[c].reg)][reg_set->regs[c].version].refcount == (uint8_t) -1)
+    if (reg_version[reg_set->regs[c].version][IREG_GET_REG(reg_set->regs[c].reg)].refcount == (uint8_t) -1)
         fatal("codegen_reg_alloc_read_reg - refcount < 0\n");
 #endif
 
@@ -799,7 +797,7 @@ codegen_reg_alloc_write_reg(codeblock_t *block, ir_reg_t ir_reg)
         if (!ir_reg_is_invalid(reg_set->regs[c]) && IREG_GET_REG(reg_set->regs[c].reg) == IREG_GET_REG(ir_reg.reg)) {
             if (reg_set->regs[c].version <= ir_reg.version - 1) {
 #ifndef RELEASE_BUILD
-                if (reg_version[IREG_GET_REG(reg_set->regs[c].reg)][reg_set->regs[c].version].refcount != 0)
+                if (reg_version[reg_set->regs[c].version][IREG_GET_REG(reg_set->regs[c].reg)].refcount != 0)
                     fatal("codegen_reg_alloc_write_reg - previous version refcount != 0\n");
 #endif
                 break;
@@ -833,7 +831,7 @@ codegen_reg_is_loaded(ir_reg_t ir_reg)
         if (!ir_reg_is_invalid(reg_set->regs[c]) && IREG_GET_REG(reg_set->regs[c].reg) == IREG_GET_REG(ir_reg.reg)) {
             if (reg_set->regs[c].version <= ir_reg.version - 1) {
 #    ifndef RELEASE_BUILD
-                if (reg_version[IREG_GET_REG(reg_set->regs[c].reg)][reg_set->regs[c].version].refcount != 0)
+                if (reg_version[reg_set->regs[c].version][IREG_GET_REG(reg_set->regs[c].reg)].refcount != 0)
                     fatal("codegen_reg_alloc_write_reg - previous version refcount != 0\n");
 #    endif
                 return 1;
@@ -945,8 +943,8 @@ codegen_reg_flush_set_mem_cold(host_reg_set_t *reg_set, codeblock_t *block, int 
         if (!ir_reg_is_invalid(reg_set->regs[c]) && reg_set->dirty[c]) {
             int ir_reg   = IREG_GET_REG(reg_set->regs[c].reg);
             int ver      = reg_set->regs[c].version;
-            int required = (reg_version[ir_reg][ver].flags & REG_FLAGS_REQUIRED) != 0;
-            int refcnt   = reg_version[ir_reg][ver].refcount;
+            int required = (reg_version[ver][ir_reg].flags & REG_FLAGS_REQUIRED) != 0;
+            int refcnt   = reg_version[ver][ir_reg].refcount;
             int host_reg = reg_set->reg_list[c].reg;
 
             if (!refcnt && (ireg_data[ir_reg].is_volatile || !required)) {
@@ -1067,7 +1065,7 @@ codegen_reg_process_dead_list(ir_data_t *ir)
     while (reg_dead_list) {
         int            version = reg_dead_list & 0xffff;
         int            reg     = reg_dead_list >> 16;
-        reg_version_t *regv    = &reg_version[reg][version];
+        reg_version_t *regv    = &reg_version[version][reg];
         uop_t         *uop     = &ir->uops[regv->parent_uop];
 
         /*Barrier uOPs and required registers should be preserved*/
@@ -1077,19 +1075,19 @@ codegen_reg_process_dead_list(ir_data_t *ir)
             /*Adjust refcounts on source registers. If these drop to
               zero then those registers can be considered for removal*/
             if (uop->src_reg_a.reg != IREG_INVALID) {
-                reg_version_t *src_regv = &reg_version[IREG_GET_REG(uop->src_reg_a.reg)][uop->src_reg_a.version];
+                reg_version_t *src_regv = &reg_version[uop->src_reg_a.version][IREG_GET_REG(uop->src_reg_a.reg)];
                 src_regv->refcount--;
                 if (!src_regv->refcount && uop->src_reg_a.version > 0 && !(src_regv->flags & REG_FLAGS_REQUIRED))
                     add_to_dead_list(src_regv, IREG_GET_REG(uop->src_reg_a.reg), uop->src_reg_a.version);
             }
             if (uop->src_reg_b.reg != IREG_INVALID) {
-                reg_version_t *src_regv = &reg_version[IREG_GET_REG(uop->src_reg_b.reg)][uop->src_reg_b.version];
+                reg_version_t *src_regv = &reg_version[uop->src_reg_b.version][IREG_GET_REG(uop->src_reg_b.reg)];
                 src_regv->refcount--;
                 if (!src_regv->refcount && uop->src_reg_b.version > 0 && !(src_regv->flags & REG_FLAGS_REQUIRED))
                     add_to_dead_list(src_regv, IREG_GET_REG(uop->src_reg_b.reg), uop->src_reg_b.version);
             }
             if (uop->src_reg_c.reg != IREG_INVALID) {
-                reg_version_t *src_regv = &reg_version[IREG_GET_REG(uop->src_reg_c.reg)][uop->src_reg_c.version];
+                reg_version_t *src_regv = &reg_version[uop->src_reg_c.version][IREG_GET_REG(uop->src_reg_c.reg)];
                 src_regv->refcount--;
                 if (!src_regv->refcount && uop->src_reg_c.version > 0 && !(src_regv->flags & REG_FLAGS_REQUIRED))
                     add_to_dead_list(src_regv, IREG_GET_REG(uop->src_reg_c.reg), uop->src_reg_c.version);

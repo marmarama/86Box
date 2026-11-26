@@ -339,7 +339,18 @@ typedef struct {
     uint32_t next;
 } reg_version_t;
 
-extern reg_version_t reg_version[IREG_COUNT][2048];
+#define REG_VERSION_MAX    250
+#define REG_REFCOUNT_MAX   250
+#define REG_VERSION_SLOTS  512 /* Covers REG_VERSION_MAX + single-instruction overshoot */
+#define REG_VERSION_STRIDE 128 /* Next power-of-two >= IREG_COUNT; avoids 16 KiB set-0 stride */
+
+#ifndef __cplusplus
+_Static_assert(IREG_COUNT <= REG_VERSION_STRIDE, "REG_VERSION_STRIDE must cover IREG_COUNT");
+_Static_assert(REG_VERSION_MAX + 64 <= REG_VERSION_SLOTS, "REG_VERSION_SLOTS must exceed REG_VERSION_MAX");
+#endif
+
+/* Indexed [version][reg] so version-0 reset and active per-block versions stay contiguous in L1-D. */
+extern reg_version_t reg_version[REG_VERSION_SLOTS][REG_VERSION_STRIDE];
 
 /*Head of dead register list; a list of register versions that are not used and
   can be optimised out*/
@@ -363,9 +374,6 @@ typedef uint16_t ir_host_reg_t;
 
 extern int max_version_refcount;
 
-#define REG_VERSION_MAX  250
-#define REG_REFCOUNT_MAX 250
-
 static inline ir_reg_t
 codegen_reg_read(int reg)
 {
@@ -378,7 +386,7 @@ codegen_reg_read(int reg)
 #endif
     ireg.reg       = reg;
     ireg.version   = reg_last_version[IREG_GET_REG(reg)];
-    version        = &reg_version[IREG_GET_REG(ireg.reg)][ireg.version];
+    version        = &reg_version[ireg.version][IREG_GET_REG(ireg.reg)];
     version->refcount++;
 #ifndef RELEASE_BUILD
     if (!version->refcount)
@@ -417,14 +425,14 @@ codegen_reg_write(int reg, int uop_nr)
     if (dirty_ir_regs[(IREG_GET_REG(reg) >> 6) & 3] & (1ull << ((uint64_t)IREG_GET_REG(reg) & 0x3full))) {
         dirty_ir_regs[(IREG_GET_REG(reg) >> 6) & 3] &= ~(1ull << ((uint64_t)IREG_GET_REG(reg) & 0x3full));
         if (IREG_GET_REG(reg) < IREG_temp0 && last_version > 0) {
-            reg_version[IREG_GET_REG(reg)][last_version].flags |= REG_FLAGS_REQUIRED;
+            reg_version[last_version][IREG_GET_REG(reg)].flags |= REG_FLAGS_REQUIRED;
         }
     }
     ireg.reg     = reg;
     ireg.version = last_version + 1;
 
-    if (last_version && !reg_version[IREG_GET_REG(reg)][last_version].refcount && !(reg_version[IREG_GET_REG(reg)][last_version].flags & REG_FLAGS_REQUIRED))
-        add_to_dead_list(&reg_version[IREG_GET_REG(reg)][last_version], IREG_GET_REG(reg), last_version);
+    if (last_version && !reg_version[last_version][IREG_GET_REG(reg)].refcount && !(reg_version[last_version][IREG_GET_REG(reg)].flags & REG_FLAGS_REQUIRED))
+        add_to_dead_list(&reg_version[last_version][IREG_GET_REG(reg)], IREG_GET_REG(reg), last_version);
 
     reg_last_version[IREG_GET_REG(reg)]++;
 
@@ -433,7 +441,7 @@ codegen_reg_write(int reg, int uop_nr)
     if (reg_last_version[IREG_GET_REG(reg)] > max_version_refcount)
         max_version_refcount = reg_last_version[IREG_GET_REG(reg)];
 
-    version             = &reg_version[IREG_GET_REG(reg)][ireg.version];
+    version             = &reg_version[ireg.version][IREG_GET_REG(reg)];
     version->refcount   = 0;
     version->flags      = 0;
     version->parent_uop = uop_nr;
