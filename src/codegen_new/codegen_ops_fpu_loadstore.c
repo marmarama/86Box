@@ -1,3 +1,4 @@
+#include <math.h>
 #include <stdint.h>
 #include <86box/86box.h>
 #include "cpu.h"
@@ -82,6 +83,105 @@ jit_fstp80(uint32_t seg_base, uint32_t eaaddr)
     } else {
         return jit_fstp80_body(seg_base, eaaddr);
     }
+}
+
+static inline int
+jit_fbld_body(uint32_t seg_base, uint32_t eaaddr)
+{
+    uint64_t load_reg_lo = readmemq(seg_base, eaaddr);
+    uint16_t load_reg_hi = readmemw(seg_base, eaaddr + 8);
+    int64_t  load_val    = 0;
+    uint64_t power       = 1;
+
+    if (cpu_state.abrt)
+        return 1;
+    clear_C1();
+    int sign = (load_reg_hi & 0x8000) != 0;
+    for (int i = 0; i < 16; i++) {
+        load_val += ((uint64_t) (load_reg_lo & 0xf)) * power;
+        load_reg_lo >>= 4;
+        power *= 10;
+    }
+    for (int i = 0; i < 2; i++) {
+        load_val += ((uint64_t) (load_reg_hi & 0xf)) * power;
+        load_reg_hi >>= 4;
+        power *= 10;
+    }
+    if (sign)
+        load_val = -load_val;
+    cpu_state.MM[(cpu_state.TOP - 1) & 7].q = load_val;
+    jit_fpu_ld80_tmp                        = (double) load_val;
+    return 0;
+}
+
+static JIT_WRAPPER int
+jit_fbld(uint32_t seg_base, uint32_t eaaddr)
+{
+    if (codegen_profile_active) {
+        uint64_t t0 = host_rdtsc();
+        int ret = jit_fbld_body(seg_base, eaaddr);
+        codegen_profile_record_helper_tsc(host_rdtsc() - t0);
+        return ret;
+    } else {
+        return jit_fbld_body(seg_base, eaaddr);
+    }
+}
+
+static inline int
+jit_fbstp_body(uint32_t seg_base, uint32_t eaaddr)
+{
+    double st0   = cpu_state.ST[cpu_state.TOP & 7];
+    double tempd = (st0 < 0.0) ? -st0 : st0;
+
+    for (int c = 0; c < 9; c++) {
+        uint8_t tempc = (uint8_t) floor(fmod(tempd, 10.0));
+        tempd -= floor(fmod(tempd, 10.0));
+        tempd /= 10.0;
+        tempc |= ((uint8_t) floor(fmod(tempd, 10.0))) << 4;
+        tempd -= floor(fmod(tempd, 10.0));
+        tempd /= 10.0;
+        writememb(seg_base, eaaddr + c, tempc);
+    }
+    uint8_t tempc = (uint8_t) floor(fmod(tempd, 10.0));
+    if (st0 < 0.0)
+        tempc |= 0x80;
+    writememb(seg_base, eaaddr + 9, tempc);
+    return cpu_state.abrt ? 1 : 0;
+}
+
+static JIT_WRAPPER int
+jit_fbstp(uint32_t seg_base, uint32_t eaaddr)
+{
+    if (codegen_profile_active) {
+        uint64_t t0 = host_rdtsc();
+        int ret = jit_fbstp_body(seg_base, eaaddr);
+        codegen_profile_record_helper_tsc(host_rdtsc() - t0);
+        return ret;
+    } else {
+        return jit_fbstp_body(seg_base, eaaddr);
+    }
+}
+
+static uint32_t
+rop_fpu_mem10_callout(codeblock_t *block, ir_data_t *ir, uint32_t fetchdat, uint32_t op_32, uint32_t op_pc, int is_write, void *fn)
+{
+    x86seg *target_seg;
+
+    uop_FP_ENTER(ir);
+    uop_MOV_IMM(ir, IREG_oldpc, cpu_state.oldpc);
+    op_pc--;
+    target_seg = codegen_generate_ea(ir, op_ea_seg, fetchdat, op_ssegs, &op_pc, op_32, 0);
+    if (is_write)
+        codegen_check_seg_write(block, ir, target_seg);
+    else
+        codegen_check_seg_read(block, ir, target_seg);
+    CHECK_SEG_LIMITS(block, ir, target_seg, IREG_eaaddr, 9);
+    uop_LOAD_FUNC_ARG_REG(ir, 0, ireg_seg_base(target_seg));
+    uop_LOAD_FUNC_ARG_REG(ir, 1, IREG_eaaddr);
+    uop_CALL_FUNC_RESULT(ir, IREG_temp0, fn);
+    uop_CMP_IMM_JZ(ir, IREG_temp0, 1, codegen_exit_rout);
+
+    return op_pc + 1;
 }
 
 uint32_t
@@ -327,42 +427,44 @@ ropFISTPq(codeblock_t *block, ir_data_t *ir, uint8_t opcode, uint32_t fetchdat, 
 uint32_t
 ropFLDe(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), uint32_t fetchdat, uint32_t op_32, uint32_t op_pc)
 {
-    x86seg *target_seg;
-
-    uop_FP_ENTER(ir);
-    uop_MOV_IMM(ir, IREG_oldpc, cpu_state.oldpc);
-    op_pc--;
-    target_seg = codegen_generate_ea(ir, op_ea_seg, fetchdat, op_ssegs, &op_pc, op_32, 0);
-    codegen_check_seg_read(block, ir, target_seg);
-    CHECK_SEG_LIMITS(block, ir, target_seg, IREG_eaaddr, 9);
-    uop_LOAD_FUNC_ARG_REG(ir, 0, ireg_seg_base(target_seg));
-    uop_LOAD_FUNC_ARG_REG(ir, 1, IREG_eaaddr);
-    uop_CALL_FUNC_RESULT(ir, IREG_temp0, jit_fld80);
-    uop_CMP_IMM_JZ(ir, IREG_temp0, 1, codegen_exit_rout);
+    op_pc = rop_fpu_mem10_callout(block, ir, fetchdat, op_32, op_pc, 0, jit_fld80);
     uop_MOV_REG_PTR(ir, IREG_ST(-1), &jit_fpu_ld80_tmp);
     uop_MOV_IMM(ir, IREG_tag(-1), TAG_VALID);
     fpu_PUSH(block, ir);
 
-    return op_pc + 1;
+    return op_pc;
 }
 
 uint32_t
 ropFSTPe(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), uint32_t fetchdat, uint32_t op_32, uint32_t op_pc)
 {
-    x86seg *target_seg;
-
-    uop_FP_ENTER(ir);
-    uop_MOV_IMM(ir, IREG_oldpc, cpu_state.oldpc);
-    op_pc--;
-    target_seg = codegen_generate_ea(ir, op_ea_seg, fetchdat, op_ssegs, &op_pc, op_32, 0);
-    codegen_check_seg_write(block, ir, target_seg);
-    CHECK_SEG_LIMITS(block, ir, target_seg, IREG_eaaddr, 9);
-    uop_LOAD_FUNC_ARG_REG(ir, 0, ireg_seg_base(target_seg));
-    uop_LOAD_FUNC_ARG_REG(ir, 1, IREG_eaaddr);
-    uop_CALL_FUNC_RESULT(ir, IREG_temp0, jit_fstp80);
-    uop_CMP_IMM_JZ(ir, IREG_temp0, 1, codegen_exit_rout);
+    op_pc = rop_fpu_mem10_callout(block, ir, fetchdat, op_32, op_pc, 1, jit_fstp80);
     uop_MOV_IMM(ir, IREG_tag(0), TAG_EMPTY);
     fpu_POP(block, ir);
 
-    return op_pc + 1;
+    return op_pc;
+}
+
+uint32_t
+ropFBLD(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), uint32_t fetchdat, uint32_t op_32, uint32_t op_pc)
+{
+    op_pc = rop_fpu_mem10_callout(block, ir, fetchdat, op_32, op_pc, 0, jit_fbld);
+    uop_MOV_REG_PTR(ir, IREG_ST(-1), &jit_fpu_ld80_tmp);
+    uop_MOV_IMM(ir, IREG_tag(-1), TAG_VALID | TAG_UINT64);
+    fpu_PUSH(block, ir);
+    codegen_fpu_has_uint64 = 1;
+    if (!(block->status & CPU_STATUS_FPU_UINT64))
+        CPU_BLOCK_END();
+
+    return op_pc;
+}
+
+uint32_t
+ropFBSTP(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), uint32_t fetchdat, uint32_t op_32, uint32_t op_pc)
+{
+    op_pc = rop_fpu_mem10_callout(block, ir, fetchdat, op_32, op_pc, 1, jit_fbstp);
+    uop_MOV_IMM(ir, IREG_tag(0), TAG_EMPTY);
+    fpu_POP(block, ir);
+
+    return op_pc;
 }
