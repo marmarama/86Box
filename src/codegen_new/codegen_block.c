@@ -1422,6 +1422,21 @@ codegen_mark_code_present_multibyte(codeblock_t *block, uint32_t start_pc, int l
    If a valid compiled block exists and all invariants match, returns the direct entry pointer.
    If cycles expired, attempts in-JIT replenishment via codegen_handle_jit_event().
    Returns NULL if compilation is required or execution must exit to C dispatcher. */
+static inline int
+codegen_block_dispatch_valid(const codeblock_t *block, uint32_t pc, uint32_t phys_addr)
+{
+    return block->valid && (block->flags & CODEBLOCK_WAS_RECOMPILED) &&
+           !(block->flags & CODEBLOCK_IN_DIRTY_LIST) &&
+           (block->pc == pc) && (block->_cs == cs) && (block->phys == phys_addr) &&
+           !((block->status ^ cpu_cur_status) & CPU_STATUS_FLAGS) &&
+           ((block->status & cpu_cur_status & CPU_STATUS_MASK) == (cpu_cur_status & CPU_STATUS_MASK)) &&
+           !(block->page_mask & *block->dirty_mask) &&
+           (!block->page_mask2 ||
+            (block->dirty_mask2 && !(block->page_mask2 & *block->dirty_mask2) &&
+             !((block->phys ^ block->phys_2) & ~0xfff))) &&
+           (!(block->flags & CODEBLOCK_STATIC_TOP) || block->TOP == (cpu_state.TOP & 7));
+}
+
 void *
 codegen_handle_dispatch(void)
 {
@@ -1520,30 +1535,11 @@ codegen_handle_dispatch(void)
     codeblock_t *block = &codeblock[codeblock_hash[hash]];
 
     /* 5. Validate block match */
-    int valid = (block->valid && (block->flags & CODEBLOCK_WAS_RECOMPILED) &&
-                 !(block->flags & CODEBLOCK_IN_DIRTY_LIST) &&
-                 (block->pc == pc) && (block->_cs == cs) && (block->phys == phys_addr) &&
-                 !((block->status ^ cpu_cur_status) & CPU_STATUS_FLAGS) &&
-                 ((block->status & cpu_cur_status & CPU_STATUS_MASK) == (cpu_cur_status & CPU_STATUS_MASK)) &&
-                 !(block->page_mask & *block->dirty_mask) &&
-                 (!block->page_mask2 ||
-                  (block->dirty_mask2 && !(block->page_mask2 & *block->dirty_mask2) &&
-                   !((block->phys ^ block->phys_2) & ~0xfff))) &&
-                 (!(block->flags & CODEBLOCK_STATIC_TOP) || block->TOP == (cpu_state.TOP & 7)));
+    int valid = codegen_block_dispatch_valid(block, pc, phys_addr);
 
     if (!valid) {
         codeblock_t *tree_block = codeblock_tree_find(phys_addr, cs);
-        if (tree_block && tree_block->valid && (tree_block->flags & CODEBLOCK_WAS_RECOMPILED) &&
-            !(tree_block->flags & CODEBLOCK_IN_DIRTY_LIST) &&
-            (tree_block->pc == pc) && (tree_block->_cs == cs) && (tree_block->phys == phys_addr) &&
-            !((tree_block->status ^ cpu_cur_status) & CPU_STATUS_FLAGS) &&
-            ((tree_block->status & cpu_cur_status & CPU_STATUS_MASK) == (cpu_cur_status & CPU_STATUS_MASK)) &&
-            !(tree_block->page_mask & *tree_block->dirty_mask) &&
-            (!tree_block->page_mask2 ||
-             (tree_block->dirty_mask2 && !(tree_block->page_mask2 & *tree_block->dirty_mask2) &&
-              !((tree_block->phys ^ tree_block->phys_2) & ~0xfff))) &&
-            (!(tree_block->flags & CODEBLOCK_STATIC_TOP) || tree_block->TOP == (cpu_state.TOP & 7))) {
-
+        if (tree_block && codegen_block_dispatch_valid(tree_block, pc, phys_addr)) {
             block = tree_block;
             codeblock_hash[hash] = get_block_nr(block);
             valid = 1;

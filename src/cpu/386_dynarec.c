@@ -728,7 +728,13 @@ static int          dyn_verify_saved_block_end;
 static int32_t      dyn_verify_saved_cycles;
 static codeblock_t *dyn_verify_block = NULL;
 
-static void
+#if defined(__GNUC__) || defined(__clang__)
+#    define DYNAREC_NOINLINE __attribute__((noinline))
+#else
+#    define DYNAREC_NOINLINE
+#endif
+
+static DYNAREC_NOINLINE void
 dyn_verify_init(void)
 {
     if (dyn_verify_init_done)
@@ -763,7 +769,14 @@ dyn_verify_init(void)
     }
 }
 
-static void
+static inline void
+dyn_verify_ensure_init(void)
+{
+    if (UNLIKELY(!dyn_verify_init_done))
+        dyn_verify_init();
+}
+
+static DYNAREC_NOINLINE void
 dyn_verify_begin(codeblock_t *block)
 {
     dyn_verify_init();
@@ -841,7 +854,7 @@ dyn_verify_begin(codeblock_t *block)
     dyn_verify_state           = 1;
 }
 
-static void
+static DYNAREC_NOINLINE void
 dyn_verify_finish(void)
 {
     if (dyn_verify_state != 1)
@@ -964,8 +977,8 @@ dyn_verify_finish(void)
 void
 dynarec_link_previous_block(codeblock_t *dst_block, uint32_t prev_block_nr, int prev_exit_idx)
 {
-    dyn_verify_init();
-    if (dyn_verify_enabled)
+    dyn_verify_ensure_init();
+    if (UNLIKELY(dyn_verify_enabled))
         return;
     if (prev_block_nr) {
         codeblock_t *src_block = &codeblock[prev_block_nr];
@@ -996,6 +1009,235 @@ dynarec_link_previous_block(codeblock_t *dst_block, uint32_t prev_block_nr, int 
 }
 #endif
 
+#ifdef USE_NEW_DYNAREC
+/* Keep cold block compile/mark loops out of exec386_dynarec_dyn so the hot
+   dispatch fast-path stays compact in L1-I and the host Op-Cache. */
+static DYNAREC_NOINLINE void
+exec386_dynarec_compile_block(codeblock_t *block, uint32_t prev_block_nr,
+                              int prev_exit_idx, uint64_t t_dispatch_start)
+{
+    uint64_t t_compiler_start = 0;
+    if (UNLIKELY(codegen_profile_active)) {
+        uint64_t t_now = host_rdtsc();
+        codegen_host_profile.tsc_c_dispatcher += (t_now - t_dispatch_start);
+        t_compiler_start = t_now;
+    }
+    uint32_t  start_pc       = cs + cpu_state.pc;
+    const int max_block_size = (block->flags & CODEBLOCK_BYTE_MASK) ? ((128 - 25) - (start_pc & 0x3f)) : 1000;
+
+    cpu_block_end = 0;
+    x86_was_reset = 0;
+
+#    if defined(__APPLE__) && defined(__aarch64__)
+    if (__builtin_available(macOS 11.0, *)) {
+        pthread_jit_write_protect_np(0);
+    }
+#    endif
+    codegen_block_start_recompile(block);
+    codegen_in_recompile = 1;
+
+    while (!cpu_block_end) {
+        oldcs           = CS;
+        oldcpl          = CPL;
+        cpu_state.oldpc = cpu_state.pc;
+        cpu_state.op32  = use32;
+
+        cpu_state.ea_seg = &cpu_state.seg_ds;
+        cpu_state.ssegs  = 0;
+
+        fetchdat = fastreadl_fetch(cs + cpu_state.pc);
+#    ifdef ENABLE_386_DYNAREC_LOG
+        if (in_smm)
+            x386_dynarec_log("[%04X:%08X] fetchdat = %08X\n", CS, cpu_state.pc, fetchdat);
+#    endif
+
+        if (!cpu_state.abrt) {
+            /* Temp variables for FPU exception reporting. */
+            cpu_state.temp_CS = CS;
+            cpu_state.temp_cs = cs;
+            cpu_state.temp_pc = cpu_state.pc;
+
+            opcode    = fetchdat & 0xFF;
+            fetchdat >>= 8;
+
+            cpu_state.pc++;
+
+            codegen_generate_call(opcode, x86_opcodes[(opcode | cpu_state.op32) & 0x3ff], fetchdat, cpu_state.pc, cpu_state.pc - 1);
+
+            x86_opcodes[(opcode | cpu_state.op32) & 0x3ff](fetchdat);
+
+            if (!cpu_block_end && CS == oldcs && block->ins > 0) {
+                uint32_t post_len = cpu_state.pc - cpu_state.oldpc;
+                if (post_len > 0 && post_len <= 15)
+                    codegen_instructions[block->ins - 1].len = (uint8_t) post_len;
+            }
+
+            if (x86_was_reset)
+                break;
+        }
+
+        if (((cs + cpu_state.pc) - start_pc) >= max_block_size)
+            CPU_BLOCK_END();
+
+        if (cpu_init)
+            CPU_BLOCK_END();
+
+        if (new_ne)
+            CPU_BLOCK_END();
+        if ((cpu_state.flags & T_FLAG) || (trap == 2))
+            CPU_BLOCK_END();
+        if (smi_line)
+            CPU_BLOCK_END();
+        if (nmi && nmi_enable && nmi_mask)
+            CPU_BLOCK_END();
+        if ((cpu_state.flags & I_FLAG) && pic.int_pending && !cpu_end_block_after_ins)
+            CPU_BLOCK_END();
+
+        if (cpu_end_block_after_ins) {
+            cpu_end_block_after_ins--;
+            if (!cpu_end_block_after_ins)
+                CPU_BLOCK_END();
+        }
+
+        /* An instruction ran on into device memory: interpreted, never kept. */
+        if (cpu_fetch_device) {
+            if (!cpu_state.abrt || (cpu_state.abrt & ABRT_EXPECTED))
+                codegen_block_remove();
+            CPU_BLOCK_END();
+        }
+
+        if (cpu_state.abrt) {
+            if (!(cpu_state.abrt & ABRT_EXPECTED))
+                codegen_block_remove();
+            CPU_BLOCK_END();
+        }
+    }
+
+    cpu_end_block_after_ins = 0;
+
+    if ((!cpu_state.abrt || (cpu_state.abrt & ABRT_EXPECTED)) && !new_ne && !x86_was_reset && !cpu_fetch_device) {
+        codegen_block_end_recompile(block);
+        dynarec_link_previous_block(block, prev_block_nr, prev_exit_idx);
+    }
+
+    if (x86_was_reset)
+        codegen_reset();
+
+    codegen_in_recompile = 0;
+    if (UNLIKELY(codegen_profile_active)) {
+        codegen_host_profile.tsc_c_compiler += (host_rdtsc() - t_compiler_start);
+    }
+#    if defined(__APPLE__) && defined(__aarch64__)
+    if (__builtin_available(macOS 11.0, *)) {
+        pthread_jit_write_protect_np(1);
+    }
+#    endif
+}
+
+static DYNAREC_NOINLINE void
+exec386_dynarec_mark_block(const codeblock_t *block, uint32_t phys_addr, uint64_t t_dispatch_start)
+{
+    cpu_state.last_block_nr = 0;
+    uint64_t t_interp_start = 0;
+    if (UNLIKELY(codegen_profile_active)) {
+        uint64_t t_now = host_rdtsc();
+        codegen_host_profile.tsc_c_dispatcher += (t_now - t_dispatch_start);
+        t_interp_start = t_now;
+    }
+    /* Mark block but do not recompile */
+    uint32_t  start_pc       = cs + cpu_state.pc;
+    const int max_block_size = (block->flags & CODEBLOCK_BYTE_MASK) ? ((128 - 25) - (start_pc & 0x3f)) : 1000;
+
+    cpu_block_end = 0;
+    x86_was_reset = 0;
+
+    codegen_block_init(phys_addr);
+
+    while (!cpu_block_end) {
+        oldcs           = CS;
+        oldcpl          = CPL;
+        cpu_state.oldpc = cpu_state.pc;
+        cpu_state.op32  = use32;
+
+        cpu_state.ea_seg = &cpu_state.seg_ds;
+        cpu_state.ssegs  = 0;
+
+        codegen_endpc = (cs + cpu_state.pc) + 8;
+
+        fetchdat = fastreadl_fetch(cs + cpu_state.pc);
+
+#    ifdef ENABLE_386_DYNAREC_LOG
+        if (in_smm)
+            x386_dynarec_log("[%04X:%08X] fetchdat = %08X\n", CS, cpu_state.pc, fetchdat);
+#    endif
+
+        if (!cpu_state.abrt) {
+            /* Temp variables for FPU exception reporting. */
+            cpu_state.temp_CS = CS;
+            cpu_state.temp_cs = cs;
+            cpu_state.temp_pc = cpu_state.pc;
+
+            opcode    = fetchdat & 0xFF;
+            fetchdat >>= 8;
+
+            cpu_state.pc++;
+
+            x86_opcodes[(opcode | cpu_state.op32) & 0x3ff](fetchdat);
+
+            if (x86_was_reset)
+                break;
+        }
+
+        if (((cs + cpu_state.pc) - start_pc) >= max_block_size)
+            CPU_BLOCK_END();
+
+        if (cpu_init)
+            CPU_BLOCK_END();
+
+        if (new_ne)
+            CPU_BLOCK_END();
+        if (cpu_state.flags & T_FLAG)
+            CPU_BLOCK_END();
+        if (smi_line)
+            CPU_BLOCK_END();
+        if (nmi && nmi_enable && nmi_mask)
+            CPU_BLOCK_END();
+        if ((cpu_state.flags & I_FLAG) && pic.int_pending && !cpu_end_block_after_ins)
+            CPU_BLOCK_END();
+
+        if (cpu_end_block_after_ins) {
+            cpu_end_block_after_ins--;
+            if (!cpu_end_block_after_ins)
+                CPU_BLOCK_END();
+        }
+
+        /* An instruction ran on into device memory: interpreted, never kept. */
+        if (cpu_fetch_device) {
+            if (!cpu_state.abrt || (cpu_state.abrt & ABRT_EXPECTED))
+                codegen_block_remove();
+            CPU_BLOCK_END();
+        }
+
+        if (cpu_state.abrt) {
+            if (!(cpu_state.abrt & ABRT_EXPECTED))
+                codegen_block_remove();
+            CPU_BLOCK_END();
+        }
+    }
+
+    cpu_end_block_after_ins = 0;
+
+    if ((!cpu_state.abrt || (cpu_state.abrt & ABRT_EXPECTED)) && !new_ne && !x86_was_reset && !cpu_fetch_device)
+        codegen_block_end();
+
+    if (x86_was_reset)
+        codegen_reset();
+    if (UNLIKELY(codegen_profile_active)) {
+        codegen_host_profile.tsc_c_interp_fallback += (host_rdtsc() - t_interp_start);
+    }
+}
+#endif
+
 #if defined(__linux__) && !defined(__clang__) && defined(USE_NEW_DYNAREC)
 static inline void __attribute__((optimize("O2")))
 #else
@@ -1004,22 +1246,23 @@ static __inline void
 exec386_dynarec_dyn(void)
 {
 #ifdef USE_NEW_DYNAREC
-    dyn_verify_init();
+    dyn_verify_ensure_init();
     x86_was_reset = 0;
     cpu_update_exit_request();
-    if (codegen_code_write_pending)
+    if (UNLIKELY(codegen_code_write_pending))
         codegen_flush_code_writes();
     codegen_stats.exec_dyn_calls++;
     uint32_t prev_block_nr = cpu_state.last_block_nr;
     int      prev_exit_idx = cpu_state.last_exit_idx;
     cpu_state.last_block_nr = 0;
     uint64_t t_dispatch_start = 0;
-    if (codegen_profile_active) {
+    if (UNLIKELY(codegen_profile_active)) {
         codegen_host_profile.count_c_dispatch_loops++;
         t_dispatch_start = host_rdtsc();
     }
-#endif
+#else
     uint32_t start_pc  = 0;
+#endif
     uint32_t phys_addr = get_phys(cs + cpu_state.pc);
     int      hash      = HASH(phys_addr);
 #    ifdef USE_NEW_DYNAREC
@@ -1224,8 +1467,9 @@ exec386_dynarec_dyn(void)
         }
 #    endif
 #    ifdef USE_NEW_DYNAREC
-        dyn_verify_begin(block);
-        if (codegen_profile_active) {
+        if (UNLIKELY(dyn_verify_enabled))
+            dyn_verify_begin(block);
+        if (UNLIKELY(codegen_profile_active)) {
             uint64_t t_now = host_rdtsc();
             codegen_host_profile.tsc_c_dispatcher += (t_now - t_dispatch_start);
             inrecomp = 1;
@@ -1251,26 +1495,19 @@ exec386_dynarec_dyn(void)
 #    endif
             inrecomp = 0;
 #    ifdef USE_NEW_DYNAREC
-            if (codegen_dump_is_active() || codegen_hang_detect_active)
+            if (UNLIKELY(codegen_dump_is_active() || codegen_hang_detect_active))
                 codegen_profile_exit_chain();
 #    endif
         }
 #    ifdef USE_NEW_DYNAREC
-        dyn_verify_finish();
+        if (UNLIKELY(dyn_verify_enabled && dyn_verify_state == 1))
+            dyn_verify_finish();
 #    endif
     } else if (valid_block && !cpu_state.abrt) {
 #    ifdef USE_NEW_DYNAREC
-        uint64_t t_compiler_start = 0;
-        if (codegen_profile_active) {
-            uint64_t t_now = host_rdtsc();
-            codegen_host_profile.tsc_c_dispatcher += (t_now - t_dispatch_start);
-            t_compiler_start = t_now;
-        }
-        start_pc                 = cs + cpu_state.pc;
-        const int max_block_size = (block->flags & CODEBLOCK_BYTE_MASK) ? ((128 - 25) - (start_pc & 0x3f)) : 1000;
+        exec386_dynarec_compile_block(block, prev_block_nr, prev_exit_idx, t_dispatch_start);
 #    else
         start_pc = cpu_state.pc;
-#    endif
 
         cpu_block_end = 0;
         x86_was_reset = 0;
@@ -1313,27 +1550,11 @@ exec386_dynarec_dyn(void)
 
                 x86_opcodes[(opcode | cpu_state.op32) & 0x3ff](fetchdat);
 
-#    ifdef USE_NEW_DYNAREC
-                if (!cpu_block_end && CS == oldcs && block->ins > 0) {
-                    uint32_t post_len = cpu_state.pc - cpu_state.oldpc;
-                    if (post_len > 0 && post_len <= 15)
-                        codegen_instructions[block->ins - 1].len = (uint8_t) post_len;
-                }
-#    endif
-
                 if (x86_was_reset)
                     break;
             }
 
-                /* Cap source code at 4000 bytes per block; this
-                   will prevent any block from spanning more than
-                   2 pages. In practice this limit will never be
-                   hit, as host block size is only 2kB*/
-#    ifdef USE_NEW_DYNAREC
-            if (((cs + cpu_state.pc) - start_pc) >= max_block_size)
-#    else
             if ((cpu_state.pc - start_pc) > 1000)
-#    endif
                 CPU_BLOCK_END();
 
             if (cpu_init)
@@ -1374,42 +1595,24 @@ exec386_dynarec_dyn(void)
 
         if ((!cpu_state.abrt || (cpu_state.abrt & ABRT_EXPECTED)) && !new_ne && !x86_was_reset && !cpu_fetch_device) {
             codegen_block_end_recompile(block);
-#    ifdef USE_NEW_DYNAREC
-            dynarec_link_previous_block(block, prev_block_nr, prev_exit_idx);
-#    endif
         }
 
         if (x86_was_reset)
             codegen_reset();
 
         codegen_in_recompile = 0;
-#    ifdef USE_NEW_DYNAREC
-        if (codegen_profile_active) {
-            codegen_host_profile.tsc_c_compiler += (host_rdtsc() - t_compiler_start);
-        }
-#    endif
 #    if defined(__APPLE__) && defined(__aarch64__)
         if (__builtin_available(macOS 11.0, *)) {
             pthread_jit_write_protect_np(1);
         }
 #    endif
+#    endif
     } else if (!cpu_state.abrt) {
 #    ifdef USE_NEW_DYNAREC
-        cpu_state.last_block_nr = 0;
-        uint64_t t_interp_start = 0;
-        if (codegen_profile_active) {
-            uint64_t t_now = host_rdtsc();
-            codegen_host_profile.tsc_c_dispatcher += (t_now - t_dispatch_start);
-            t_interp_start = t_now;
-        }
-#    endif
-        /* Mark block but do not recompile */
-#    ifdef USE_NEW_DYNAREC
-        start_pc                 = cs + cpu_state.pc;
-        const int max_block_size = (block->flags & CODEBLOCK_BYTE_MASK) ? ((128 - 25) - (start_pc & 0x3f)) : 1000;
+        exec386_dynarec_mark_block(block, phys_addr, t_dispatch_start);
 #    else
+        /* Mark block but do not recompile */
         start_pc = cpu_state.pc;
-#    endif
 
         cpu_block_end = 0;
         x86_was_reset = 0;
@@ -1451,15 +1654,7 @@ exec386_dynarec_dyn(void)
                     break;
             }
 
-                /* Cap source code at 4000 bytes per block; this
-                   will prevent any block from spanning more than
-                   2 pages. In practice this limit will never be
-                   hit, as host block size is only 2kB */
-#    ifdef USE_NEW_DYNAREC
-            if (((cs + cpu_state.pc) - start_pc) >= max_block_size)
-#    else
             if ((cpu_state.pc - start_pc) > 1000)
-#    endif
                 CPU_BLOCK_END();
 
             if (cpu_init)
@@ -1503,10 +1698,6 @@ exec386_dynarec_dyn(void)
 
         if (x86_was_reset)
             codegen_reset();
-#    ifdef USE_NEW_DYNAREC
-        if (codegen_profile_active) {
-            codegen_host_profile.tsc_c_interp_fallback += (host_rdtsc() - t_interp_start);
-        }
 #    endif
     }
 #    ifdef USE_NEW_DYNAREC
