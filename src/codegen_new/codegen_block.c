@@ -591,6 +591,31 @@ patch_link_ret_pc(codeblock_link_t *link, uint32_t target_pc)
         patch_u32(link->target_pc_imm_ptr, target_pc);
 }
 
+static inline void
+patch_ret_miss_target(codeblock_t *block)
+{
+    if (!block || block->exit_type != BLOCK_EXIT_RET || !block->ret_miss_disp_off ||
+        !block->links[1].target_pc_imm_ptr)
+        return;
+
+    uint32_t *miss_disp = (uint32_t *) ((uint8_t *) block->links[1].target_pc_imm_ptr + block->ret_miss_disp_off);
+    const void *target = NULL;
+    if (block->links[0].target_block == BLOCK_INVALID && block->links[0].unlinked_target)
+        target = block->links[0].unlinked_target;
+    else if (block->links[1].target_block == BLOCK_INVALID && block->links[1].unlinked_target)
+        target = block->links[1].unlinked_target;
+    else if (codegen_dispatch_stub)
+        target = codegen_dispatch_stub;
+    else if (block->links[1].unlinked_target)
+        target = block->links[1].unlinked_target;
+
+    if (target) {
+        intptr_t delta = (intptr_t) ((const uint8_t *) target - ((const uint8_t *) miss_disp + 4));
+        if (delta >= INT32_MIN && delta <= INT32_MAX)
+            patch_jmp_disp(miss_disp, target);
+    }
+}
+
 /* Restore every patched exit to its unlinked stub, keeping the stubs so exits can
    be relinked later (unlike codegen_unlink_block, which is for dead blocks). */
 void
@@ -631,6 +656,8 @@ codegen_unpatch_all_links(void)
             link->prev_link    = LINK_NONE;
             link->next_link    = LINK_NONE;
         }
+        if (block->exit_type == BLOCK_EXIT_RET)
+            patch_ret_miss_target(block);
         block->first_incoming_link = LINK_NONE;
     }
     codegen_active_links    = 0;
@@ -652,7 +679,7 @@ codegen_route_exit_to_dispatch(codeblock_t *src_block, int exit_idx)
 {
     if (!codegen_dispatch_stub || !codegen_link_mask || codegen_verify_active ||
         !src_block || !src_block->valid || exit_idx < 0 || exit_idx >= CODEBLOCK_MAX_EXITS ||
-        src_block->exit_type == BLOCK_EXIT_RET || (src_block->flags & CODEBLOCK_IN_DIRTY_LIST))
+        (src_block->flags & CODEBLOCK_IN_DIRTY_LIST))
         return;
 
     if (!codegen_link_env_read)
@@ -662,15 +689,30 @@ codegen_route_exit_to_dispatch(codeblock_t *src_block, int exit_idx)
     if (codegen_link_limit && codegen_link_count >= codegen_link_limit)
         return;
 
+    if (src_block->exit_type == BLOCK_EXIT_RET) {
+        if (!(codegen_link_mask & LINK_RET) || exit_idx != 1 || !src_block->ret_miss_disp_off ||
+            !src_block->links[1].target_pc_imm_ptr)
+            return;
+        uint32_t *miss_disp = (uint32_t *) ((uint8_t *) src_block->links[1].target_pc_imm_ptr + src_block->ret_miss_disp_off);
+        intptr_t  delta     = (intptr_t) ((const uint8_t *) codegen_dispatch_stub - ((const uint8_t *) miss_disp + 4));
+        if (delta >= INT32_MIN && delta <= INT32_MAX)
+            patch_jmp_disp(miss_disp, codegen_dispatch_stub);
+        return;
+    }
+
     codeblock_link_t *link = &src_block->links[exit_idx];
     if (!link->jmp_disp_ptr || !link->unlinked_target || link->target_block != BLOCK_INVALID)
         return;
 
-    intptr_t delta = (intptr_t) ((const uint8_t *) codegen_dispatch_stub - ((const uint8_t *) link->jmp_disp_ptr + 4));
+    /* Unlinked stub starts with 7-byte MOV [RBP + pc_disp], target_pc; patch JMP dispatch_stub
+       at +7 so architectural cpu_state.pc is updated before entering codegen_dispatch_stub. */
+    uint8_t *patch_at = (uint8_t *) link->unlinked_target + 7;
+    intptr_t delta    = (intptr_t) ((const uint8_t *) codegen_dispatch_stub - (patch_at + 5));
     if (delta < INT32_MIN || delta > INT32_MAX)
         return;
 
-    patch_jmp_disp(link->jmp_disp_ptr, codegen_dispatch_stub);
+    patch_at[0] = 0xe9;
+    patch_jmp_disp((uint32_t *) (patch_at + 1), codegen_dispatch_stub);
 }
 
 void
@@ -737,6 +779,7 @@ codegen_link_exit(codeblock_t *src_block, int exit_idx, codeblock_t *dst_block)
                               (dst_block->pc - dst_block->_cs) :
                               ((dst_block->pc - dst_block->_cs) & 0xffff);
         patch_link_ret_pc(link, ret_pc);
+        patch_ret_miss_target(src_block);
     }
     codegen_active_links++;
 
@@ -774,8 +817,10 @@ codegen_unlink_block(codeblock_t *block)
             patch_jmp_disp(link->jmp_disp_ptr, link->unlinked_target);
         }
         link->target_block = BLOCK_INVALID;
-        if (pred_block->exit_type == BLOCK_EXIT_RET)
+        if (pred_block->exit_type == BLOCK_EXIT_RET) {
             patch_link_ret_pc(link, BLOCK_PC_INVALID);
+            patch_ret_miss_target(pred_block);
+        }
         if (codegen_active_links > 0)
             codegen_active_links--;
         codegen_stats.unlinks++;
@@ -805,8 +850,9 @@ codegen_unlink_block(codeblock_t *block)
         block->links[i].prev_link         = LINK_NONE;
         block->links[i].next_link         = LINK_NONE;
     }
-    block->exit_type = BLOCK_EXIT_NONE;
-    block->exit_cond = 0;
+    block->ret_miss_disp_off = 0;
+    block->exit_type         = BLOCK_EXIT_NONE;
+    block->exit_cond         = 0;
 }
 
 static void

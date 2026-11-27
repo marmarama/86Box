@@ -991,35 +991,33 @@ codegen_JMP(codeblock_t *block, uop_t *uop)
 }
 
 static void
-emit_exit_event_checks(codeblock_t *block, uint32_t **out_jle, uint32_t **out_jne, uint32_t **out_jnz_irq)
+emit_exit_event_checks(codeblock_t *block, uint8_t **out_jle, uint8_t **out_jne, uint8_t **out_jnz_irq)
 {
     _Static_assert(offsetof(cpu_state_t, exit_request) + 4 <= 256 &&
                    offsetof(cpu_state_t, flags) + 2 <= 256 &&
                    offsetof(cpu_state_t, pic_int_pending) + 1 <= 256 &&
+                   offsetof(cpu_state_t, pc) + 4 <= 256 &&
                    offsetof(cpu_state_t, MM[7]) + 8 <= 256,
                    "Hot exit/MM fields must stay within RBP+disp8 window");
+    _Static_assert(I_FLAG == 0x200, "emit_exit_event_checks assumes I_FLAG == 0x200");
 
     /* 1. Cycle check: */
     host_x86_CMP32_REG_IMM(block, REG_R14, 0);
-    *out_jle = host_x86_JLE_long(block);
+    *out_jle = host_x86_JLE_short(block);
 
-    /* 2. Asynchronous event check (NMI, SMI, trap flag, reset, abrt, etc.): */
+    /* 2. Asynchronous event check (NMI, SMI, trap flag, reset, abrt, halt/flush/cwp, etc.): */
     int exit_disp = (int) offsetof(cpu_state_t, exit_request) - 128;
     host_x86_CMP32_BASE_OFFSET_IMM(block, REG_RBP, exit_disp, 0);
-    *out_jne = host_x86_JNZ_long(block);
+    *out_jne = host_x86_JNZ_short(block);
 
-    /* 3. Maskable hardware interrupt check:
-          If cpu_state.pic_int_pending != 0 && (cpu_state.flags & I_FLAG) != 0,
-          exit to C dispatch loop to service the pending interrupt. */
+    /* 3. Branch-compact hardware IRQ check: pic_int_pending is 0 or 1, so (pending << 1)
+       matches bit 1 (0x02) of cpu_state.flags's upper byte (I_FLAG == 0x200). */
     int int_pending_disp = (int) offsetof(cpu_state_t, pic_int_pending) - 128;
-    host_x86_CMP8_BASE_OFFSET_IMM(block, REG_RBP, int_pending_disp, 0);
-    uint8_t *no_irq = host_x86_JZ_short(block);
-
-    int flags_disp = (int) offsetof(cpu_state_t, flags) - 128;
-    host_x86_TEST16_BASE_OFFSET_IMM(block, REG_RBP, flags_disp, I_FLAG);
-    *out_jnz_irq = host_x86_JNZ_long(block);
-
-    *no_irq = (uint8_t) ((uintptr_t) &block_write_data[block_pos] - (uintptr_t) (no_irq + 1));
+    int flags_hi_disp    = (int) offsetof(cpu_state_t, flags) + 1 - 128;
+    host_x86_MOVZX_REG_BASE_OFFSET_32_8(block, REG_EAX, REG_RBP, int_pending_disp);
+    host_x86_ADD32_REG_REG(block, REG_EAX, REG_EAX);
+    host_x86_TEST8_BASE_OFFSET_REG(block, REG_RBP, flags_hi_disp, REG_EAX);
+    *out_jnz_irq = host_x86_JNZ_short(block);
 }
 
 static int
@@ -1027,44 +1025,39 @@ codegen_EXIT_BLOCK(codeblock_t *block, uop_t *uop)
 {
     int      exit_idx  = uop->imm_data;
     uint32_t target_pc = uop->pc;
+    int      pc_disp   = (int) offsetof(cpu_state_t, pc) - 128;
 
     block->links[exit_idx].target_pc = target_pc;
 
     codegen_alloc_bytes(block, 192);
 
-    /* Write target_pc to cpu_state.pc up front so direct linked jumps,
-       unlinked stubs, and cycle/interrupt exits all have accurate architectural PC: */
-    int pc_disp = (int) offsetof(cpu_state_t, pc) - 128;
-    host_x86_MOV32_BASE_OFFSET_IMM(block, REG_RBP, pc_disp, target_pc);
-
-    uint32_t *jle_disp, *jne_disp, *jnz_irq;
+    uint8_t *jle_disp, *jne_disp, *jnz_irq;
     emit_exit_event_checks(block, &jle_disp, &jne_disp, &jnz_irq);
 
-    /* 4. Direct branch instruction (patched to target_block->direct_entry_pos when linked):
-          jmp rel32
-    */
+    /* 4. Direct branch instruction (patched to target_block->direct_entry_pos when linked): */
     uint8_t *proceed_link = &block_write_data[block_pos];
     block->links[exit_idx].jmp_disp_ptr = host_x86_JMP_long(block);
 
-    /* 5. Unlinked stub:
-          When unlinked, the branch jumps here.
-    */
+    /* 5. Unlinked stub: sink cpu_state.pc store off the direct-linked fast path.
+       Note: codegen_route_exit_to_dispatch patches +7 (immediately after the 7B MOV)
+       with JMP codegen_dispatch_stub so dispatch routing still receives target_pc. */
     uint8_t *unlinked_stub = &block_write_data[block_pos];
     block->links[exit_idx].unlinked_target = unlinked_stub;
-
-    /* Patch initial displacement to point to unlinked_stub: */
     patch_disp32(block->links[exit_idx].jmp_disp_ptr, unlinked_stub);
 
+    host_x86_MOV32_BASE_OFFSET_IMM(block, REG_RBP, pc_disp, target_pc);
     host_x86_MOV32_BASE_OFFSET_IMM(block, REG_RBP, (int) offsetof(cpu_state_t, last_block_nr) - 128, get_block_nr(block));
     host_x86_MOV32_BASE_OFFSET_IMM(block, REG_RBP, (int) offsetof(cpu_state_t, last_exit_idx) - 128, exit_idx);
     host_x86_JMP(block, codegen_exit_rout);
 
-    /* 6. Event handling stub: call codegen_event_stub to process timer/interrupt/replenish cycles */
+    /* 6. Event handling stub: materialize target_pc before codegen_event_stub in case
+       it cold-exits to C or replenishes and returns to an unlinked/dispatch exit. */
     uint8_t *event_stub_target = &block_write_data[block_pos];
-    patch_disp32(jle_disp, event_stub_target);
-    patch_disp32(jne_disp, event_stub_target);
-    patch_disp32(jnz_irq, event_stub_target);
+    *jle_disp = (uint8_t) ((uintptr_t) event_stub_target - (uintptr_t) (jle_disp + 1));
+    *jne_disp = (uint8_t) ((uintptr_t) event_stub_target - (uintptr_t) (jne_disp + 1));
+    *jnz_irq  = (uint8_t) ((uintptr_t) event_stub_target - (uintptr_t) (jnz_irq + 1));
 
+    host_x86_MOV32_BASE_OFFSET_IMM(block, REG_RBP, pc_disp, target_pc);
     host_x86_CALL(block, codegen_event_stub);
     host_x86_JMP(block, proceed_link);
 
@@ -1072,58 +1065,58 @@ codegen_EXIT_BLOCK(codeblock_t *block, uop_t *uop)
 }
 
 static int
-codegen_EXIT_BLOCK_RET(codeblock_t *block, uop_t *uop)
+codegen_EXIT_BLOCK_RET(codeblock_t *block, UNUSED(uop_t *uop))
 {
-    int exit_idx = uop->imm_data;
-
-    block->links[exit_idx].target_pc = BLOCK_PC_INVALID;
+    block->links[0].target_pc    = BLOCK_PC_INVALID;
+    block->links[0].target_block = BLOCK_INVALID;
+    block->links[1].target_pc    = BLOCK_PC_INVALID;
+    block->links[1].target_block = BLOCK_INVALID;
 
     codegen_alloc_bytes(block, 224);
 
-    /* 1. Compare popped return address in cpu_state.pc with patched immediate target_pc: */
-    int pc_disp = (int) offsetof(cpu_state_t, pc) - 128;
-    host_x86_MOV32_REG_BASE_OFFSET(block, REG_EAX, REG_RBP, pc_disp);
-    host_x86_MOV32_REG_IMM(block, REG_EDX, BLOCK_PC_INVALID);
-    block->links[exit_idx].target_pc_imm_ptr = (uint32_t *) &block_write_data[block_pos - 4];
-    host_x86_CMP32_REG_REG(block, REG_EAX, REG_EDX);
-    uint32_t *jne_unlinked = host_x86_JNZ_long(block);
-
-    uint32_t *jle_disp, *jne_disp, *jnz_irq;
+    /* 1. Shared cycle / async event / IRQ checks before dual-slot return target matching: */
+    uint8_t *jle_disp, *jne_disp, *jnz_irq;
     emit_exit_event_checks(block, &jle_disp, &jne_disp, &jnz_irq);
 
-    /* 5. Direct branch instruction (patched to target_block->direct_entry_pos when linked): */
-    uint8_t *proceed_link = &block_write_data[block_pos];
-    block->links[exit_idx].jmp_disp_ptr = host_x86_JMP_long(block);
+    /* 2. Dual-slot polymorphic direct RET prediction (links[0] primary, links[1] secondary): */
+    uint8_t *ret_dispatch_pc = &block_write_data[block_pos];
+    int      pc_disp         = (int) offsetof(cpu_state_t, pc) - 128;
+    host_x86_MOV32_REG_BASE_OFFSET(block, REG_EAX, REG_RBP, pc_disp);
+    block->links[0].target_pc_imm_ptr = host_x86_CMP32_REG_IMM32(block, REG_EAX, BLOCK_PC_INVALID);
+    uint8_t *miss_slot0 = host_x86_JNZ_short(block);
+    block->links[0].jmp_disp_ptr = host_x86_JMP_long(block);
 
-    /* 6. Unlinked / Miss stub: */
-    uint8_t *ret_miss_target = &block_write_data[block_pos];
-    patch_disp32(jne_unlinked, ret_miss_target);
+    uint8_t *check_slot1 = &block_write_data[block_pos];
+    *miss_slot0 = (uint8_t) ((uintptr_t) check_slot1 - (uintptr_t) (miss_slot0 + 1));
+    block->links[1].target_pc_imm_ptr = host_x86_CMP32_REG_IMM32(block, REG_EAX, BLOCK_PC_INVALID);
+    uint32_t *miss_ret_disp32 = host_x86_JNZ_long(block);
+    block->ret_miss_disp_off   = (int32_t) ((uintptr_t) miss_ret_disp32 - (uintptr_t) block->links[1].target_pc_imm_ptr);
+    block->links[1].jmp_disp_ptr = host_x86_JMP_long(block);
 
-    uint8_t *is_unlinked = NULL;
-    if (codegen_dispatch_stub) {
-        host_x86_CMP32_REG_IMM(block, REG_EDX, BLOCK_PC_INVALID);
-        is_unlinked = host_x86_JZ_short(block);
-        host_x86_JMP(block, codegen_dispatch_stub);
-    }
-
-    uint8_t *unlinked_stub = &block_write_data[block_pos];
-    block->links[exit_idx].unlinked_target = unlinked_stub;
-    patch_disp32(block->links[exit_idx].jmp_disp_ptr, unlinked_stub);
-    if (is_unlinked)
-        *is_unlinked = (uint8_t) ((uintptr_t) unlinked_stub - (uintptr_t) (is_unlinked + 1));
-
-    host_x86_MOV32_BASE_OFFSET_IMM(block, REG_RBP, (int) offsetof(cpu_state_t, last_block_nr) - 128, get_block_nr(block));
-    host_x86_MOV32_BASE_OFFSET_IMM(block, REG_RBP, (int) offsetof(cpu_state_t, last_exit_idx) - 128, exit_idx);
-    host_x86_JMP(block, codegen_exit_rout);
-
-    /* 7. Event handling stub: call codegen_event_stub to process timer/interrupt/replenish cycles */
+    /* 3. Event handling stub (placed right after slot 1 so short Jcc checks stay within +-127B): */
     uint8_t *event_stub_target = &block_write_data[block_pos];
-    patch_disp32(jle_disp, event_stub_target);
-    patch_disp32(jne_disp, event_stub_target);
-    patch_disp32(jnz_irq, event_stub_target);
+    *jle_disp = (uint8_t) ((uintptr_t) event_stub_target - (uintptr_t) (jle_disp + 1));
+    *jne_disp = (uint8_t) ((uintptr_t) event_stub_target - (uintptr_t) (jne_disp + 1));
+    *jnz_irq  = (uint8_t) ((uintptr_t) event_stub_target - (uintptr_t) (jnz_irq + 1));
 
     host_x86_CALL(block, codegen_event_stub);
-    host_x86_JMP(block, proceed_link);
+    host_x86_JMP(block, ret_dispatch_pc);
+
+    /* 4. Unlinked / miss stubs for Slot 0 and Slot 1: */
+    uint8_t *unlinked_0 = &block_write_data[block_pos];
+    block->links[0].unlinked_target = unlinked_0;
+    patch_disp32(block->links[0].jmp_disp_ptr, unlinked_0);
+    patch_disp32(miss_ret_disp32, unlinked_0);
+    host_x86_MOV32_BASE_OFFSET_IMM(block, REG_RBP, (int) offsetof(cpu_state_t, last_block_nr) - 128, get_block_nr(block));
+    host_x86_MOV32_BASE_OFFSET_IMM(block, REG_RBP, (int) offsetof(cpu_state_t, last_exit_idx) - 128, 0);
+    host_x86_JMP(block, codegen_exit_rout);
+
+    uint8_t *unlinked_1 = &block_write_data[block_pos];
+    block->links[1].unlinked_target = unlinked_1;
+    patch_disp32(block->links[1].jmp_disp_ptr, unlinked_1);
+    host_x86_MOV32_BASE_OFFSET_IMM(block, REG_RBP, (int) offsetof(cpu_state_t, last_block_nr) - 128, get_block_nr(block));
+    host_x86_MOV32_BASE_OFFSET_IMM(block, REG_RBP, (int) offsetof(cpu_state_t, last_exit_idx) - 128, 1);
+    host_x86_JMP(block, codegen_exit_rout);
 
     return 0;
 }

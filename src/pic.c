@@ -243,7 +243,7 @@ find_best_interrupt(pic_t *dev)
 static __inline void
 pic_sync_cpu_pending(void)
 {
-    cpu_state.pic_int_pending = pic.int_pending;
+    cpu_state.pic_int_pending = (pic.int_pending != 0);
 }
 
 static __inline void

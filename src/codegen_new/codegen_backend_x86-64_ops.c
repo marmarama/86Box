@@ -304,6 +304,22 @@ host_x86_CMP32_REG_IMM(codeblock_t *block, int dst_reg, uint32_t imm_data)
         codegen_addlong(block, imm_data);
     }
 }
+uint32_t *
+host_x86_CMP32_REG_IMM32(codeblock_t *block, int dst_reg, uint32_t imm_data)
+{
+    if (dst_reg == REG_EAX) {
+        codegen_alloc_bytes(block, 5);
+        codegen_addbyte(block, 0x3d);
+        codegen_addlong(block, imm_data);
+    } else {
+        codegen_alloc_bytes(block, 7);
+        if (dst_reg & 8)
+            codegen_addbyte(block, rex_byte(0, 0, 0, dst_reg));
+        codegen_addbyte2(block, 0x81, 0xc0 | RM_OP_CMP | (dst_reg & 7));
+        codegen_addlong(block, imm_data);
+    }
+    return (uint32_t *) &block_write_data[block_pos - 4];
+}
 void
 host_x86_CMP64_REG_IMM(codeblock_t *block, int dst_reg, uint64_t imm_data)
 {
@@ -458,6 +474,13 @@ host_x86_JZ(codeblock_t *block, void *p)
     codegen_addlong(block, (uintptr_t) p - (uintptr_t) &block_write_data[block_pos + 4]);
 }
 
+uint8_t *
+host_x86_JLE_short(codeblock_t *block)
+{
+    codegen_alloc_bytes(block, 2);
+    codegen_addbyte2(block, 0x7e, 0); /*JLE*/
+    return &block_write_data[block_pos - 1];
+}
 uint8_t *
 host_x86_JNZ_short(codeblock_t *block)
 {
@@ -1096,14 +1119,14 @@ host_x86_MOV64_REG_BASE_OFFSET(codeblock_t *block, int dst_reg, int base_reg, in
 {
     emit_base_offset_op(block, 1, 0x8b, dst_reg, base_reg, offset);
 }
-void
-host_x86_MOVZX_REG_BASE_OFFSET_32_16(codeblock_t *block, int dst_reg, int base_reg, int offset)
+static inline void
+emit_movzx_reg_base_offset(codeblock_t *block, uint8_t op2, int dst_reg, int base_reg, int offset)
 {
     if (offset >= -128 && offset <= 127) {
         codegen_alloc_bytes(block, 6);
         if ((dst_reg & 8) || (base_reg & 8))
             codegen_addbyte(block, rex_byte(0, dst_reg, 0, base_reg));
-        codegen_addbyte2(block, 0x0f, 0xb7);
+        codegen_addbyte2(block, 0x0f, op2);
         if ((base_reg & 7) == 4) {
             codegen_addbyte3(block, 0x40 | (base_reg & 7) | ((dst_reg & 7) << 3), 0x24, offset);
         } else {
@@ -1113,7 +1136,7 @@ host_x86_MOVZX_REG_BASE_OFFSET_32_16(codeblock_t *block, int dst_reg, int base_r
         codegen_alloc_bytes(block, 10);
         if ((dst_reg & 8) || (base_reg & 8))
             codegen_addbyte(block, rex_byte(0, dst_reg, 0, base_reg));
-        codegen_addbyte2(block, 0x0f, 0xb7);
+        codegen_addbyte2(block, 0x0f, op2);
         if ((base_reg & 7) == 4) {
             codegen_addbyte2(block, 0x80 | (base_reg & 7) | ((dst_reg & 7) << 3), 0x24);
         } else {
@@ -1121,6 +1144,16 @@ host_x86_MOVZX_REG_BASE_OFFSET_32_16(codeblock_t *block, int dst_reg, int base_r
         }
         codegen_addlong(block, (uint32_t) offset);
     }
+}
+void
+host_x86_MOVZX_REG_BASE_OFFSET_32_8(codeblock_t *block, int dst_reg, int base_reg, int offset)
+{
+    emit_movzx_reg_base_offset(block, 0xb6, dst_reg, base_reg, offset);
+}
+void
+host_x86_MOVZX_REG_BASE_OFFSET_32_16(codeblock_t *block, int dst_reg, int base_reg, int offset)
+{
+    emit_movzx_reg_base_offset(block, 0xb7, dst_reg, base_reg, offset);
 }
 void
 host_x86_OR32_REG_BASE_OFFSET(codeblock_t *block, int dst_reg, int base_reg, int offset)
@@ -1136,6 +1169,28 @@ void
 host_x86_CMP32_BASE_OFFSET_REG(codeblock_t *block, int base_reg, int offset, int src_reg)
 {
     emit_base_offset_op(block, 0, 0x39, src_reg, base_reg, offset);
+}
+void
+host_x86_TEST8_BASE_OFFSET_REG(codeblock_t *block, int base_reg, int offset, int src_reg)
+{
+    if (src_reg >= 4 && !(src_reg & 8) && !(base_reg & 8)) {
+        codegen_alloc_bytes(block, 9);
+        codegen_addbyte(block, 0x40); /* Force low byte SPL..DIL */
+        if (offset >= -128 && offset <= 127) {
+            if ((base_reg & 7) == 4)
+                codegen_addbyte4(block, 0x84, 0x40 | (base_reg & 7) | ((src_reg & 7) << 3), 0x24, offset);
+            else
+                codegen_addbyte3(block, 0x84, 0x40 | (base_reg & 7) | ((src_reg & 7) << 3), offset);
+        } else {
+            if ((base_reg & 7) == 4)
+                codegen_addbyte3(block, 0x84, 0x80 | (base_reg & 7) | ((src_reg & 7) << 3), 0x24);
+            else
+                codegen_addbyte2(block, 0x84, 0x80 | (base_reg & 7) | ((src_reg & 7) << 3));
+            codegen_addlong(block, (uint32_t) offset);
+        }
+        return;
+    }
+    emit_base_offset_op(block, 0, 0x84, src_reg, base_reg, offset);
 }
 void
 host_x86_TEST64_BASE_OFFSET_REG(codeblock_t *block, int base_reg, int offset, int src_reg)

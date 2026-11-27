@@ -1056,11 +1056,18 @@ codegen_backend_prologue(codeblock_t *block)
     block_pos = BLOCK_START; /*Entry code*/
     block->checked_entry_pos = block_pos;
     if ((block->flags & (CODEBLOCK_HAS_FPU | CODEBLOCK_STATIC_TOP)) == (CODEBLOCK_HAS_FPU | CODEBLOCK_STATIC_TOP)) {
-        int top_disp = (int) offsetof(cpu_state_t, TOP) - 128;
+        int      top_disp = (int) offsetof(cpu_state_t, TOP) - 128;
+        int      pc_disp  = (int) offsetof(cpu_state_t, pc) - 128;
+        uint32_t entry_pc = (block->status & CPU_STATUS_USE32) ?
+                                (block->pc - block->_cs) :
+                                ((block->pc - block->_cs) & 0xffff);
         host_x86_MOV32_REG_BASE_OFFSET(block, REG_EAX, REG_RBP, top_disp);
         host_x86_AND32_REG_IMM(block, REG_EAX, 7);
         host_x86_CMP32_REG_IMM(block, REG_EAX, block->TOP);
-        host_x86_JNZ(block, codegen_exit_rout);
+        uint8_t *top_ok = host_x86_JZ_short(block);
+        host_x86_MOV32_BASE_OFFSET_IMM(block, REG_RBP, pc_disp, entry_pc);
+        host_x86_JMP(block, codegen_exit_rout);
+        *top_ok = (uint8_t) ((uintptr_t) &block_write_data[block_pos] - (uintptr_t) (top_ok + 1));
     }
     block->direct_entry_pos = block_pos;
     if (codegen_dump_is_active() || codegen_profile_active || codegen_hang_detect_active) {

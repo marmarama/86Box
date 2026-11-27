@@ -149,6 +149,7 @@ codeblock_t {
     uint64_t host_tsc_total;
     uint64_t host_tsc_callouts;
     uint32_t compile_seq;
+    int32_t  ret_miss_disp_off; /* byte offset from links[1].target_pc_imm_ptr to JNE miss rel32 */
 } codeblock_t;
 
 extern codeblock_t *codeblock;
