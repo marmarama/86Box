@@ -26,6 +26,7 @@
 #    include "codegen_backend_x86-64_ops.h"
 #    include "codegen_backend_x86-64_ops_sse.h"
 #    include "codegen_ir_defs.h"
+#    include "codegen_reg.h"
 
 #    define STACK_ARG0        (0)
 #    define STACK_ARG1        (4)
@@ -1271,6 +1272,7 @@ typedef struct mem_cold_flush_t {
 typedef struct mem_slowpath_stub_t {
     uint8_t          is_load;     /* 1 for load, 0 for store */
     uint8_t          flush_count; /* deferred cpu_state flushes for this barrier */
+    uint16_t         live_xmm_mask; /* caller-saved XMM1..15 live across the slowpath call */
     int              mem_kind;    /* MEM_OP_* */
     int              dest_reg;    /* destination host reg (load) or src XMM reg (double/qword store) */
     uint32_t         oldpc;       /* guest instruction PC for fault materialization */
@@ -1322,7 +1324,12 @@ codegen_mem_record_slowpath(uint8_t is_load, int dest_reg, int mem_kind,
     }
 
     mem_slowpath_stub_t *stub = &mem_slowpath_stubs[mem_slowpath_count++];
+    uint16_t live_xmm_mask = codegen_reg_get_live_xmm_mask();
+    if (is_load && mem_kind >= MEM_OP_Q && dest_reg >= 1 && dest_reg <= 15)
+        live_xmm_mask &= (uint16_t) ~(1u << dest_reg);
+
     stub->is_load           = is_load;
+    stub->live_xmm_mask     = live_xmm_mask;
     stub->dest_reg          = dest_reg;
     stub->mem_kind          = mem_kind;
     stub->oldpc             = oldpc;
@@ -1341,9 +1348,17 @@ void
 codegen_mem_emit_slowpaths(codeblock_t *block)
 {
     for (int i = 0; i < mem_slowpath_count; i++) {
-        mem_slowpath_stub_t *stub = &mem_slowpath_stubs[i];
+        mem_slowpath_stub_t *stub          = &mem_slowpath_stubs[i];
+        uint16_t             live_xmm_mask = stub->live_xmm_mask;
+        int                  xmm_regs[15];
+        int                  n_xmm = 0;
 
-        codegen_alloc_bytes(block, 104 + (int) stub->flush_count * 24);
+        for (int r = 1; r <= 15; r++) {
+            if (live_xmm_mask & (1u << r))
+                xmm_regs[n_xmm++] = r;
+        }
+
+        codegen_alloc_bytes(block, 104 + (int) stub->flush_count * 24 + (n_xmm ? (16 + n_xmm * 20) : 0));
 
         uint8_t *stub_target = &block_write_data[block_pos];
         patch_disp32(stub->branch_offset, stub_target);
@@ -1355,6 +1370,17 @@ codegen_mem_emit_slowpaths(codeblock_t *block)
 
         int oldpc_disp = (int) offsetof(cpu_state_t, oldpc) - 128;
         host_x86_MOV32_BASE_OFFSET_IMM(block, REG_RBP, oldpc_disp, stub->oldpc);
+
+        if (!stub->is_load && (stub->mem_kind == MEM_OP_DOUBLE || stub->mem_kind == MEM_OP_Q)) {
+            if (stub->dest_reg != REG_XMM_TEMP)
+                host_x86_MOVQ_XREG_XREG(block, REG_XMM_TEMP, stub->dest_reg);
+        }
+
+        if (n_xmm > 0) {
+            host_x86_SUB64_REG_IMM(block, REG_RSP, n_xmm * 16);
+            for (int x = 0; x < n_xmm; x++)
+                host_x86_MOVDQU_BASE_OFFSET_XREG(block, REG_RSP, x * 16, xmm_regs[x]);
+        }
 
         if (stub->is_load) {
             switch (stub->mem_kind) {
@@ -1377,22 +1403,7 @@ codegen_mem_emit_slowpaths(codeblock_t *block)
                     host_x86_CALL(block, codegen_mem_load_double);
                     break;
             }
-
-            host_x86_TEST32_REG(block, REG_ESI, REG_ESI);
-            host_x86_JNZ(block, codegen_exit_rout);
-
-            if (stub->mem_kind >= MEM_OP_Q) {
-                if (stub->dest_reg != REG_XMM_TEMP)
-                    host_x86_MOVQ_XREG_XREG(block, stub->dest_reg, REG_XMM_TEMP);
-            } else if (stub->dest_reg != REG_ECX) {
-                host_x86_MOV32_REG_REG(block, stub->dest_reg, REG_ECX);
-            }
         } else {
-            if (stub->mem_kind == MEM_OP_DOUBLE || stub->mem_kind == MEM_OP_Q) {
-                if (stub->dest_reg != REG_XMM_TEMP)
-                    host_x86_MOVQ_XREG_XREG(block, REG_XMM_TEMP, stub->dest_reg);
-            }
-
             switch (stub->mem_kind) {
                 case MEM_OP_B:
                     host_x86_CALL(block, codegen_mem_store_byte);
@@ -1413,9 +1424,26 @@ codegen_mem_emit_slowpaths(codeblock_t *block)
                     host_x86_CALL(block, codegen_mem_store_double);
                     break;
             }
+        }
 
-            host_x86_TEST32_REG(block, REG_ESI, REG_ESI);
-            host_x86_JNZ(block, codegen_exit_rout);
+        /* Restore live XMMs and RSP before abrt check so codegen_exit_rout
+           unwinds the unmodified block stack frame cleanly on faults. */
+        if (n_xmm > 0) {
+            for (int x = 0; x < n_xmm; x++)
+                host_x86_MOVDQU_XREG_BASE_OFFSET(block, xmm_regs[x], REG_RSP, x * 16);
+            host_x86_ADD64_REG_IMM(block, REG_RSP, n_xmm * 16);
+        }
+
+        host_x86_TEST32_REG(block, REG_ESI, REG_ESI);
+        host_x86_JNZ(block, codegen_exit_rout);
+
+        if (stub->is_load) {
+            if (stub->mem_kind >= MEM_OP_Q) {
+                if (stub->dest_reg != REG_XMM_TEMP)
+                    host_x86_MOVQ_XREG_XREG(block, stub->dest_reg, REG_XMM_TEMP);
+            } else if (stub->dest_reg != REG_ECX) {
+                host_x86_MOV32_REG_REG(block, stub->dest_reg, REG_ECX);
+            }
         }
 
         host_x86_JMP(block, stub->resume_target);

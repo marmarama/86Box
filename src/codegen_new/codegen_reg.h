@@ -469,7 +469,8 @@ void codegen_reg_flush(struct ir_data_t *ir, codeblock_t *block);
 /*Write back dirty flag state (and invalidate IREG_flagsx) without spilling GPRs/XMMs*/
 void codegen_reg_flush_flags(codeblock_t *block);
 #if defined __amd64__ || defined _M_X64
-void codegen_reg_flush_mem_cold(struct ir_data_t *ir, codeblock_t *block, ir_reg_t dest_reg_a);
+void     codegen_reg_flush_mem_cold(struct ir_data_t *ir, codeblock_t *block, ir_reg_t dest_reg_a);
+uint16_t codegen_reg_get_live_xmm_mask(void);
 #endif
 /*Write back and evict all registers*/
 void codegen_reg_flush_invalidate(struct ir_data_t *ir, codeblock_t *block);

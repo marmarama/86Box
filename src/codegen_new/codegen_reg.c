@@ -1027,6 +1027,29 @@ codegen_reg_flush_mem_cold(UNUSED(ir_data_t *ir), codeblock_t *block, ir_reg_t d
     codegen_reg_flush_set_mem_cold(&host_reg_set, block, dest_ir_reg);
     codegen_reg_flush_set_mem_cold(&host_fp_reg_set, block, dest_ir_reg);
 }
+
+uint16_t
+codegen_reg_get_live_xmm_mask(void)
+{
+    uint16_t mask = 0;
+
+    for (int c = 0; c < host_fp_reg_set.nr_regs; c++) {
+        if (!ir_reg_is_invalid(host_fp_reg_set.regs[c])) {
+            int ir_reg = IREG_GET_REG(host_fp_reg_set.regs[c].reg);
+            int ver    = host_fp_reg_set.regs[c].version;
+            if (reg_version[ver][ir_reg].refcount <= 0)
+                continue;
+            int host_reg = host_fp_reg_set.reg_list[c].reg;
+#ifdef _WIN64
+            if (host_reg >= 1 && host_reg <= 5)
+#else
+            if (host_reg >= 1 && host_reg <= 15)
+#endif
+                mask |= (uint16_t) (1u << host_reg);
+        }
+    }
+    return mask;
+}
 #endif
 
 void

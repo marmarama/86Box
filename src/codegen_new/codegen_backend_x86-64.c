@@ -98,23 +98,27 @@ host_reg_def_t codegen_host_fp_reg_list[CODEGEN_HOST_FP_REGS] = {
     { REG_XMM5,  0 }
 };
 
-/* Slowpath C-call frame inside build_load_routine/build_store_routine:
-   4 PUSHes (32 B) leave RSP%16 == 8; subtracting SLOWPATH_CALL_FRAME
-   (n*16 + 8) gives RSP%16 == 0.
-   SysV: 15 caller-saved XMM1..XMM15 at [RSP + 0x00..0xe0] (frame = 0xf8).
-   Win64: 0x20 shadow space + 5 caller-saved XMM1..XMM5 at [RSP + 0x20..0x60] (frame = 0x78). */
+/* Slowpath C-call frame inside build_load_routine/build_store_routine and
+   build_rebuild_c_routine:
+   4 PUSHes (32 B) leave RSP%16 == 8; subtracting a multiple-of-16 + 8 keeps
+   RSP%16 == 0 at CALL.
+   build_load_routine/build_store_routine pass save_xmm=0 because callers in
+   codegen_mem_emit_slowpaths save/restore only their live caller-saved XMMs;
+   build_rebuild_c_routine passes save_xmm=1 to preserve all caller-saved XMMs. */
 #if _WIN64
-#    define SLOWPATH_CALL_FRAME 0x78
-#    define SLOWPATH_XMM_COUNT  5
-#    define SLOWPATH_XMM_BASE   0x20
+#    define SLOWPATH_CALL_FRAME_NO_XMM 0x28
+#    define SLOWPATH_CALL_FRAME_XMM    0x78
+#    define SLOWPATH_XMM_COUNT         5
+#    define SLOWPATH_XMM_BASE          0x20
 #else
-#    define SLOWPATH_CALL_FRAME 0xf8
-#    define SLOWPATH_XMM_COUNT  15
-#    define SLOWPATH_XMM_BASE   0x00
+#    define SLOWPATH_CALL_FRAME_NO_XMM 0x08
+#    define SLOWPATH_CALL_FRAME_XMM    0xf8
+#    define SLOWPATH_XMM_COUNT         15
+#    define SLOWPATH_XMM_BASE          0x00
 #endif
 
 static void
-emit_slowpath_call_enter(codeblock_t *block)
+emit_slowpath_call_enter(codeblock_t *block, int save_xmm)
 {
     int cycles_disp = (int) offsetof(cpu_state_t, _cycles) - 128;
 
@@ -123,20 +127,24 @@ emit_slowpath_call_enter(codeblock_t *block)
     host_x86_PUSH(block, REG_R10);
     host_x86_PUSH(block, REG_R11);
     host_x86_MOV32_BASE_OFFSET_REG(block, REG_RBP, cycles_disp, REG_R14);
-    host_x86_SUB64_REG_IMM(block, REG_RSP, SLOWPATH_CALL_FRAME);
-    for (int i = 0; i < SLOWPATH_XMM_COUNT; i++)
-        host_x86_MOVDQU_BASE_OFFSET_XREG(block, REG_RSP, SLOWPATH_XMM_BASE + i * 16, REG_XMM1 + i);
+    host_x86_SUB64_REG_IMM(block, REG_RSP, save_xmm ? SLOWPATH_CALL_FRAME_XMM : SLOWPATH_CALL_FRAME_NO_XMM);
+    if (save_xmm) {
+        for (int i = 0; i < SLOWPATH_XMM_COUNT; i++)
+            host_x86_MOVDQU_BASE_OFFSET_XREG(block, REG_RSP, SLOWPATH_XMM_BASE + i * 16, REG_XMM1 + i);
+    }
 }
 
 static void
-emit_slowpath_call_leave(codeblock_t *block)
+emit_slowpath_call_leave(codeblock_t *block, int restore_xmm)
 {
     int cycles_disp = (int) offsetof(cpu_state_t, _cycles) - 128;
 
     host_x86_MOV32_REG_BASE_OFFSET(block, REG_R14, REG_RBP, cycles_disp);
-    for (int i = 0; i < SLOWPATH_XMM_COUNT; i++)
-        host_x86_MOVDQU_XREG_BASE_OFFSET(block, REG_XMM1 + i, REG_RSP, SLOWPATH_XMM_BASE + i * 16);
-    host_x86_ADD64_REG_IMM(block, REG_RSP, SLOWPATH_CALL_FRAME);
+    if (restore_xmm) {
+        for (int i = 0; i < SLOWPATH_XMM_COUNT; i++)
+            host_x86_MOVDQU_XREG_BASE_OFFSET(block, REG_XMM1 + i, REG_RSP, SLOWPATH_XMM_BASE + i * 16);
+    }
+    host_x86_ADD64_REG_IMM(block, REG_RSP, restore_xmm ? SLOWPATH_CALL_FRAME_XMM : SLOWPATH_CALL_FRAME_NO_XMM);
     host_x86_POP(block, REG_R11);
     host_x86_POP(block, REG_R10);
     host_x86_POP(block, REG_RDX);
@@ -198,7 +206,7 @@ build_load_routine(codeblock_t *block, int size, int is_float)
     *branch_offset = (uint8_t) ((uintptr_t) &block_write_data[block_pos] - (uintptr_t) branch_offset) - 1;
     if (size != 1)
         *misaligned_offset = (uint8_t) ((uintptr_t) &block_write_data[block_pos] - (uintptr_t) misaligned_offset) - 1;
-    emit_slowpath_call_enter(block);
+    emit_slowpath_call_enter(block, 0);
 #    if !_WIN64
     host_x86_MOV32_REG_REG(block, REG_EDI, REG_ECX);
 #    endif
@@ -224,7 +232,7 @@ build_load_routine(codeblock_t *block, int size, int is_float)
                                                     : (codegen_stats_active ? (void *) codegen_stats_readmemql : (void *) readmemql));
         host_x86_MOVQ_XREG_REG(block, REG_XMM_TEMP, REG_RAX);
     }
-    emit_slowpath_call_leave(block);
+    emit_slowpath_call_leave(block, 0);
     host_x86_MOVZX_REG_ABS_32_8(block, REG_ESI, &cpu_state.abrt);
     host_x86_RET(block);
 }
@@ -359,7 +367,7 @@ build_store_routine(codeblock_t *block, int size, int is_float)
     patch_disp32(miss_byte_mask, slowpath_target);
     if (size != 1)
         patch_disp32(misaligned_offset, slowpath_target);
-    emit_slowpath_call_enter(block);
+    emit_slowpath_call_enter(block, 0);
 #    if _WIN64
     if (size == 4 && is_float)
         host_x86_MOVD_REG_XREG(block, REG_EDX, REG_XMM_TEMP); // data
@@ -388,7 +396,7 @@ build_store_routine(codeblock_t *block, int size, int is_float)
     else if (size == 8)
         host_x86_CALL(block, codegen_profile_active ? (void *) codegen_profile_writememql
                                                     : (codegen_stats_active ? (void *) codegen_stats_writememql : (void *) writememql));
-    emit_slowpath_call_leave(block);
+    emit_slowpath_call_leave(block, 0);
     host_x86_MOVZX_REG_ABS_32_8(block, REG_ESI, &cpu_state.abrt);
     host_x86_RET(block);
 }
@@ -523,9 +531,9 @@ build_rebuild_c_routine(codeblock_t *block)
     host_x86_RET(block);
 
     patch_disp32(to_slow, &block_write_data[block_pos]);
-    emit_slowpath_call_enter(block);
+    emit_slowpath_call_enter(block, 1);
     host_x86_CALL(block, (void *) jit_flags_rebuild_c_helper);
-    emit_slowpath_call_leave(block);
+    emit_slowpath_call_leave(block, 1);
     host_x86_RET(block);
 }
 
@@ -618,7 +626,6 @@ codegen_backend_init(void)
     codeblock[block_current].head_mem_block = codegen_allocator_allocate(NULL, block_current);
     codeblock[block_current].data           = codeblock_allocator_get_ptr(codeblock[block_current].head_mem_block);
     block_write_data                        = codeblock[block_current].data;
-    build_loadstore_routines(&codeblock[block_current]);
 
     codegen_alloc_bytes(block, 512);
     int cycles_disp = (int) offsetof(cpu_state_t, _cycles) - 128;
@@ -1024,6 +1031,8 @@ codegen_backend_init(void)
         codegen_dump_perf_map_symbol((uintptr_t) codegen_enter_jit, (uintptr_t) codegen_rebuild_c_rout - (uintptr_t) codegen_enter_jit, "jit_enter_trampoline");
         codegen_dump_perf_map_symbol((uintptr_t) codegen_rebuild_c_rout, (uintptr_t) &block_write_data[block_pos] - (uintptr_t) codegen_rebuild_c_rout, "jit_rebuild_c_rout");
     }
+
+    build_loadstore_routines(&codeblock[block_current]);
 
     block_write_data = NULL;
 
