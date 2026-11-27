@@ -813,8 +813,26 @@ codegen_backend_init(void)
     host_x86_MOV32_REG_BASE_INDEX(block, REG_ECX, REG_R11, REG_ECX);
 
     /* 7. Load target codeblock */
+    _Static_assert(sizeof(codeblock_t) == 256, "codeblock_t expected to be 256B aligned");
+    _Static_assert(offsetof(codeblock_t, valid) < 64 &&
+                   offsetof(codeblock_t, pc) < 64 &&
+                   offsetof(codeblock_t, _cs) < 64 &&
+                   offsetof(codeblock_t, phys) < 64 &&
+                   offsetof(codeblock_t, status) < 64 &&
+                   offsetof(codeblock_t, flags) < 64 &&
+                   offsetof(codeblock_t, ins) < 64 &&
+                   offsetof(codeblock_t, TOP) < 64 &&
+                   offsetof(codeblock_t, dirty_list_recompile_hits) < 64 &&
+                   offsetof(codeblock_t, data) + sizeof(((codeblock_t *) 0)->data) <= 64 &&
+                   offsetof(codeblock_t, page_mask) + sizeof(((codeblock_t *) 0)->page_mask) <= 64 &&
+                   offsetof(codeblock_t, page_mask2) + sizeof(((codeblock_t *) 0)->page_mask2) <= 64 &&
+                   offsetof(codeblock_t, dirty_mask) + sizeof(((codeblock_t *) 0)->dirty_mask) <= 64 &&
+                   offsetof(codeblock_t, direct_entry_pos) + sizeof(((codeblock_t *) 0)->direct_entry_pos) <= 64 &&
+                   offsetof(codeblock_t, phys_2) + sizeof(((codeblock_t *) 0)->phys_2) <= 64,
+                   "hot dispatch fields must fit in codeblock_t cache line 0");
+    _Static_assert(offsetof(codeblock_t, dirty_mask2) < 128, "dirty_mask2 expected in disp8 range");
     host_x86_MOV64_REG_BASE_OFFSET(block, REG_R10, REG_RBP, cb_disp);
-    host_x86_IMUL32_REG_REG_IMM(block, REG_ECX, REG_ECX, sizeof(codeblock_t));
+    host_x86_SHL32_IMM(block, REG_ECX, 8);
     host_x86_ADD64_REG_REG(block, REG_R10, REG_RCX);
 
     /* 8. Validate block tags and invariants */

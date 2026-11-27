@@ -91,44 +91,48 @@ typedef struct codeblock_link_t {
     uint32_t  next_link;          /* Next in target's incoming link list (encoded) */
 } codeblock_link_t;
 
-typedef struct codeblock_t {
+typedef struct
+#ifdef _MSC_VER
+__declspec(align(64))
+#else
+__attribute__((aligned(64)))
+#endif
+codeblock_t {
+    /* Cache line 0 (0x00..0x3f): all fast-path dispatch & validation fields */
+    int      valid;
     uint32_t pc;
     uint32_t _cs;
-    uint32_t phys, phys_2;
+    uint32_t phys;
     uint16_t status;
     uint16_t flags;
     uint8_t  ins;
     uint8_t  TOP;
-    uint8_t  unroll_count;   /* loop unroll factor used when compiling */
-    /* Per-block retry counter used to delay NO_IMMEDIATES promotion until
-       churn repeats, reducing premature slow-immediate mode. */
     uint8_t  dirty_list_recompile_hits;
+    uint8_t  exit_top;
+    uint8_t *data;
+    uint64_t page_mask;
+    uint64_t page_mask2;
+    uint64_t *dirty_mask;
+    uint16_t direct_entry_pos;
+    uint16_t checked_entry_pos;
+    uint32_t phys_2;
+
+    /* Cache line 1+ (0x40..): second-page dirty mask + linking/tree/SMC/profiler telemetry */
+    uint64_t *dirty_mask2;
+    uint8_t  exit_type;
+    uint8_t  exit_cond;
+    uint8_t  unroll_count;
     /* Tracks the most recent dirty-list epoch seen by this block so promotion
        can require a dense burst, not stale spaced-out hits. */
     uint16_t dirty_list_last_epoch;
-    int      valid;
-    uint64_t exec_count;
-    uint64_t host_tsc_total;
-    uint64_t host_tsc_callouts;
-    uint32_t compile_seq;
 
     /* Direct block chaining data */
-    uint16_t direct_entry_pos;
-    uint16_t checked_entry_pos;
-    uint8_t  exit_type;
-    uint8_t  exit_cond;
-    uint8_t  exit_top;
     codeblock_link_t links[CODEBLOCK_MAX_EXITS];
-    uint32_t first_incoming_link;
+    uint32_t         first_incoming_link;
 
     /*Pointers for codeblock tree, used to search for blocks when hash lookup
       fails.*/
     uint32_t parent, left, right;
-
-    uint8_t *data;
-
-    uint64_t  page_mask, page_mask2;
-    uint64_t *dirty_mask, *dirty_mask2;
 
     /*Previous and next pointers, for the codeblock list associated with
       each physical page. Two sets of pointers, as a codeblock can be
@@ -139,6 +143,12 @@ typedef struct codeblock_t {
     /*First mem_block_t used by this block. Any subsequent mem_block_ts
       will be in the list starting at head_mem_block->next.*/
     struct mem_block_t *head_mem_block;
+
+    /* Cold profiler telemetry kept out of hot Line 0 */
+    uint64_t exec_count;
+    uint64_t host_tsc_total;
+    uint64_t host_tsc_callouts;
+    uint32_t compile_seq;
 } codeblock_t;
 
 extern codeblock_t *codeblock;
