@@ -659,7 +659,7 @@ opPOP_SS_w(uint32_t fetchdat)
     CLOCK_CYCLES(is486 ? 3 : 7);
     PREFETCH_RUN(is486 ? 3 : 7, 1, -1, 0, 0, 1, 0, 0);
 
-    cpu_end_block_after_ins = 2;
+    cpu_set_end_block_after_ins(2);
     return cpu_state.abrt;
 }
 static int
@@ -678,6 +678,6 @@ opPOP_SS_l(uint32_t fetchdat)
     CLOCK_CYCLES(is486 ? 3 : 7);
     PREFETCH_RUN(is486 ? 3 : 7, 1, -1, 0, 0, 1, 0, 0);
 
-    cpu_end_block_after_ins = 2;
+    cpu_set_end_block_after_ins(2);
     return cpu_state.abrt;
 }

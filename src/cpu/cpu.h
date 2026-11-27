@@ -381,6 +381,7 @@ typedef struct {
     uint32_t exit_request;
     uint16_t flags;
     uint8_t  pic_int_pending;
+    uint8_t  profile_active;
 
     double ST[8];
 
@@ -454,6 +455,14 @@ typedef struct {
 
     /* Runtime guest-instruction counter for the lockstep verifier. */
     uint32_t verify_insns;
+
+#ifdef USE_NEW_DYNAREC
+    /* Anchored hot dispatch pointers kept adjacent in cpu_state so
+       jit_dispatch_stub reads one warm cache line off RBP. */
+    void    *jit_codeblock;
+    void    *jit_codeblock_hash;
+    uint8_t *jit_ram;
+#endif
 } cpu_state_t;
 
 #define in_smm   cpu_state._in_smm
@@ -995,12 +1004,19 @@ extern void    fpu_postamble(void);
 #define EXIT_STATUS_ABRT       (1 << 4)
 #define EXIT_STATUS_BLOCK_END  (1 << 5)
 #define EXIT_STATUS_FORCE      (1 << 6)
+#define EXIT_STATUS_HALTED     (1 << 7)
+#define EXIT_STATUS_END_INS    (1 << 8)
+#define EXIT_STATUS_FLUSH      (1 << 9)
+#define EXIT_STATUS_CWP        (1 << 10)
 
 extern int nmi;
 extern int nmi_mask;
 extern int nmi_enable;
 extern int x86_was_reset;
 extern int cpu_init;
+#ifdef USE_NEW_DYNAREC
+extern int codegen_code_write_pending;
+#endif
 
 static inline void
 cpu_update_nmi(void)
@@ -1009,6 +1025,45 @@ cpu_update_nmi(void)
         cpu_state.exit_request |= EXIT_STATUS_NMI;
     else
         cpu_state.exit_request &= ~EXIT_STATUS_NMI;
+}
+
+static inline void
+cpu_set_halted(int val)
+{
+    cpu_is_halted = val;
+    if (val)
+        cpu_state.exit_request |= EXIT_STATUS_HALTED;
+    else
+        cpu_state.exit_request &= ~EXIT_STATUS_HALTED;
+}
+
+static inline void
+cpu_set_end_block_after_ins(int val)
+{
+    cpu_end_block_after_ins = val;
+    if (val)
+        cpu_state.exit_request |= EXIT_STATUS_END_INS;
+    else
+        cpu_state.exit_request &= ~EXIT_STATUS_END_INS;
+}
+
+static inline int
+cpu_dec_end_block_after_ins(void)
+{
+    int rem = --cpu_end_block_after_ins;
+    if (!rem)
+        cpu_state.exit_request &= ~EXIT_STATUS_END_INS;
+    return rem;
+}
+
+static inline void
+cpu_set_flush_pending(int val)
+{
+    cpu_flush_pending = val;
+    if (val)
+        cpu_state.exit_request |= EXIT_STATUS_FLUSH;
+    else
+        cpu_state.exit_request &= ~EXIT_STATUS_FLUSH;
 }
 
 static inline void
@@ -1025,6 +1080,16 @@ cpu_update_exit_request(void)
         req |= EXIT_STATUS_RESET;
     if (cpu_state.abrt || new_ne)
         req |= EXIT_STATUS_ABRT;
+    if (cpu_is_halted)
+        req |= EXIT_STATUS_HALTED;
+    if (cpu_end_block_after_ins)
+        req |= EXIT_STATUS_END_INS;
+    if (cpu_flush_pending)
+        req |= EXIT_STATUS_FLUSH;
+#ifdef USE_NEW_DYNAREC
+    if (codegen_code_write_pending)
+        req |= EXIT_STATUS_CWP;
+#endif
     cpu_state.exit_request = req;
 }
 

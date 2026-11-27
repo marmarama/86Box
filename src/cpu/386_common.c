@@ -2359,7 +2359,7 @@ sysret(UNUSED(uint32_t fetchdat))
     cpu_state.flags |= I_FLAG;
     /* First instruction after SYSRET will always execute, regardless of whether
        there is a pending interrupt, following the STI logic */
-    cpu_end_block_after_ins = 2;
+    cpu_set_end_block_after_ins(2);
 
     oldcs = CS;
     cpu_state.oldpc = cpu_state.pc;

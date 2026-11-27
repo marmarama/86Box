@@ -321,12 +321,12 @@ exec386_2386(int32_t cycs)
             if (cpu_flush_pending == 1)
                 cpu_flush_pending++;
             else if (cpu_flush_pending == 2) {
-                cpu_flush_pending = 0;
+                cpu_set_flush_pending(0);
                 flushmmucache_pc();
             }
 
             if (cpu_end_block_after_ins)
-                cpu_end_block_after_ins--;
+                cpu_dec_end_block_after_ins();
 
             if (cpu_state.abrt) {
                 flags_rebuild();

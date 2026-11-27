@@ -270,6 +270,7 @@ codegen_note_code_write(page_t *page)
     uint32_t idx = (uint32_t) (page - pages);
 
     codegen_code_write_pending = 1;
+    cpu_state.exit_request |= EXIT_STATUS_CWP;
     for (int i = 0; i < code_write_page_count; i++) {
         if (code_write_pages[i] == idx)
             return;
@@ -289,6 +290,7 @@ codegen_flush_code_writes(void)
 
     memcpy(list, code_write_pages, sizeof(list));
     codegen_code_write_pending = 0;
+    cpu_state.exit_request &= ~EXIT_STATUS_CWP;
     code_write_page_count      = 0;
     code_write_overflow        = 0;
 
@@ -331,6 +333,7 @@ codegen_reset(void)
     cpu_state.last_exit_idx = 0;
     codegen_active_links    = 0;
     codegen_code_write_pending = 0;
+    cpu_state.exit_request &= ~EXIT_STATUS_CWP;
     code_write_page_count      = 0;
     code_write_overflow        = 0;
 }

@@ -184,7 +184,7 @@ opMOV_CRx_r_a16(uint32_t fetchdat)
                 flushmmucache();
             else if ((cpu_state.regs[cpu_rm].l ^ cr0) & 0x80000000) {
                 flushmmucache_nopc();
-                cpu_flush_pending = 1;
+                cpu_set_flush_pending(1);
             } else if ((cpu_state.regs[cpu_rm].l ^ cr0) & WP_FLAG)
                 flushmmucache_write();
             /* Make sure CPL = 0 when switching from real mode to protected mode. */
@@ -251,7 +251,7 @@ opMOV_CRx_r_a32(uint32_t fetchdat)
                 flushmmucache();
             else if ((cpu_state.regs[cpu_rm].l ^ cr0) & 0x80000000) {
                 flushmmucache_nopc();
-                cpu_flush_pending = 1;
+                cpu_set_flush_pending(1);
             } else if ((cpu_state.regs[cpu_rm].l ^ cr0) & WP_FLAG)
                 flushmmucache_write();
             /* Make sure CPL = 0 when switching from real mode to protected mode. */

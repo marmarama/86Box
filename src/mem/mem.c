@@ -3430,6 +3430,9 @@ mem_reset(void)
     if (ram != NULL) {
         plat_munmap(ram, ram_size);
         ram      = NULL;
+#ifdef USE_NEW_DYNAREC
+        cpu_state.jit_ram = NULL;
+#endif
         ram_size = 0;
     }
 
@@ -3438,6 +3441,9 @@ mem_reset(void)
     ram_size = m;
     /* Allocate 16 extra bytes of RAM to mitigate some dynarec recompiler memory access quirks. */
     ram      = (uint8_t *) plat_mmap(ram_size + 16, 0, &large_mem); /* allocate and clear the RAM block */
+#ifdef USE_NEW_DYNAREC
+    cpu_state.jit_ram = ram;
+#endif
     if (ram == NULL) {
         fatal("Failed to allocate RAM block. Make sure you have enough RAM available.\n");
         return;

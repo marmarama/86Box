@@ -651,7 +651,7 @@ exec386_dynarec_int(void)
         if (cpu_flush_pending == 1)
             cpu_flush_pending++;
         else if (cpu_flush_pending == 2) {
-            cpu_flush_pending = 0;
+            cpu_set_flush_pending(0);
             flushmmucache_pc();
             CPU_BLOCK_END();
         }
@@ -670,8 +670,7 @@ exec386_dynarec_int(void)
             CPU_BLOCK_END();
 
         if (cpu_end_block_after_ins) {
-            cpu_end_block_after_ins--;
-            if (!cpu_end_block_after_ins)
+            if (!cpu_dec_end_block_after_ins())
                 CPU_BLOCK_END();
         }
 
@@ -704,7 +703,7 @@ block_ended:
         x86_int(1);
     }
 
-    cpu_end_block_after_ins = 0;
+    cpu_set_end_block_after_ins(0);
 }
 
 #ifdef USE_NEW_DYNAREC
@@ -896,7 +895,7 @@ dyn_verify_finish(void)
            exit pc are not enough. */
         int jit_insns = (int) post_jit.verify_insns;
         for (int i = 0; i < jit_insns; i++) {
-            cpu_end_block_after_ins = 1;
+            cpu_set_end_block_after_ins(1);
             exec386_dynarec_int();
         }
     }
@@ -1094,8 +1093,7 @@ exec386_dynarec_compile_block(codeblock_t *block, uint32_t prev_block_nr,
             CPU_BLOCK_END();
 
         if (cpu_end_block_after_ins) {
-            cpu_end_block_after_ins--;
-            if (!cpu_end_block_after_ins)
+            if (!cpu_dec_end_block_after_ins())
                 CPU_BLOCK_END();
         }
 
@@ -1113,7 +1111,7 @@ exec386_dynarec_compile_block(codeblock_t *block, uint32_t prev_block_nr,
         }
     }
 
-    cpu_end_block_after_ins = 0;
+    cpu_set_end_block_after_ins(0);
 
     if ((!cpu_state.abrt || (cpu_state.abrt & ABRT_EXPECTED)) && !new_ne && !x86_was_reset && !cpu_fetch_device) {
         codegen_block_end_recompile(block);
@@ -1206,8 +1204,7 @@ exec386_dynarec_mark_block(const codeblock_t *block, uint32_t phys_addr, uint64_
             CPU_BLOCK_END();
 
         if (cpu_end_block_after_ins) {
-            cpu_end_block_after_ins--;
-            if (!cpu_end_block_after_ins)
+            if (!cpu_dec_end_block_after_ins())
                 CPU_BLOCK_END();
         }
 
@@ -1225,7 +1222,7 @@ exec386_dynarec_mark_block(const codeblock_t *block, uint32_t phys_addr, uint64_
         }
     }
 
-    cpu_end_block_after_ins = 0;
+    cpu_set_end_block_after_ins(0);
 
     if ((!cpu_state.abrt || (cpu_state.abrt & ABRT_EXPECTED)) && !new_ne && !x86_was_reset && !cpu_fetch_device)
         codegen_block_end();
@@ -1591,7 +1588,7 @@ exec386_dynarec_dyn(void)
             }
         }
 
-        cpu_end_block_after_ins = 0;
+        cpu_set_end_block_after_ins(0);
 
         if ((!cpu_state.abrt || (cpu_state.abrt & ABRT_EXPECTED)) && !new_ne && !x86_was_reset && !cpu_fetch_device) {
             codegen_block_end_recompile(block);
@@ -1691,7 +1688,7 @@ exec386_dynarec_dyn(void)
             }
         }
 
-        cpu_end_block_after_ins = 0;
+        cpu_set_end_block_after_ins(0);
 
         if ((!cpu_state.abrt || (cpu_state.abrt & ABRT_EXPECTED)) && !new_ne && !x86_was_reset && !cpu_fetch_device)
             codegen_block_end();
@@ -1776,10 +1773,10 @@ exec386_dynarec(int32_t cycs)
 #endif
             if (cpu_end_block_after_ins || cpu_cache_enabled || cpu_force_interpreter || cpu_override_dynarec || cpu_flush_pending || (!CACHE_ON())) /*Interpret block*/
             {
-                cpu_is_halted = 0;
+                cpu_set_halted(0);
                 exec386_dynarec_int();
             } else {
-                cpu_is_halted = 0;
+                cpu_set_halted(0);
                 exec386_dynarec_dyn();
 #ifdef USE_NEW_DYNAREC
                 oldcyc           = dyn_oldcyc;
@@ -1829,10 +1826,10 @@ exec386_dynarec(int32_t cycs)
             }
 
             if (smi_line) {
-                cpu_is_halted = 0;
+                cpu_set_halted(0);
                 enter_smm_check(0);
             } else if (nmi && nmi_enable && nmi_mask) {
-                cpu_is_halted = 0;
+                cpu_set_halted(0);
                 oldcs = CS;
                 cpu_state.oldpc = cpu_state.pc;
                 x86_int(2);
@@ -1849,7 +1846,7 @@ exec386_dynarec(int32_t cycs)
             } else if ((cpu_state.flags & I_FLAG) && pic.int_pending && !cpu_end_block_after_ins) {
                 vector = picinterrupt();
                 if (vector != -1) {
-                    cpu_is_halted = 0;
+                    cpu_set_halted(0);
                     oldcs = CS;
                     cpu_state.oldpc = cpu_state.pc;
                     x86_int(vector);
@@ -2217,12 +2214,12 @@ exec386(int32_t cycs)
             if (cpu_flush_pending == 1)
                 cpu_flush_pending++;
             else if (cpu_flush_pending == 2) {
-                cpu_flush_pending = 0;
+                cpu_set_flush_pending(0);
                 flushmmucache_pc();
             }
 
             if (cpu_end_block_after_ins)
-                cpu_end_block_after_ins--;
+                cpu_dec_end_block_after_ins();
 
 #ifdef USE_DEBUG_REGS_486
 block_ended:

@@ -738,7 +738,7 @@ opHLT(UNUSED(uint32_t fetchdat))
 
         if (!(nmi && nmi_enable && nmi_mask) && !((cpu_state.flags & I_FLAG) && pic.int_pending)) {
             cpu_state.pc--;
-            cpu_is_halted = 1;
+            cpu_set_halted(1);
         }
     } else {
         CLOCK_CYCLES(5);
@@ -748,7 +748,7 @@ opHLT(UNUSED(uint32_t fetchdat))
     PREFETCH_RUN(100, 1, -1, 0, 0, 0, 0, 0);
 
     if (hlt_reset_pending) {
-        cpu_is_halted = 0;
+        cpu_set_halted(0);
         softresetx86();
     }
 

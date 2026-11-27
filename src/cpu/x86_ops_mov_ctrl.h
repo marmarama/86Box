@@ -191,7 +191,7 @@ opMOV_CRx_r_a16(uint32_t fetchdat)
                     flushmmucache();
                 else {
                     flushmmucache_nopc();
-                    cpu_flush_pending = 1;
+                    cpu_set_flush_pending(1);
                     /* The recompiler runs the next instruction through the
                        interpreter, which still fetches it with the old
                        paging state. */
@@ -267,7 +267,7 @@ opMOV_CRx_r_a32(uint32_t fetchdat)
                     flushmmucache();
                 else {
                     flushmmucache_nopc();
-                    cpu_flush_pending = 1;
+                    cpu_set_flush_pending(1);
                     /* The recompiler runs the next instruction through the
                        interpreter, which still fetches it with the old
                        paging state. */

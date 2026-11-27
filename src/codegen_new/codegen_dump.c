@@ -182,6 +182,7 @@ codegen_dump_init(void)
 
     if (profile_env && (strcmp(profile_env, "1") == 0 || strcasecmp(profile_env, "true") == 0)) {
         codegen_profile_active = 1;
+        cpu_state.profile_active = 1;
         pclog("codegen_dump: host TSC profiling enabled (BOX86_DUMP_PROFILE=1)\n");
     }
 

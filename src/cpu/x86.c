@@ -343,12 +343,12 @@ reset_common(int hard)
     if (hard)
         codegen_reset();
 #endif
-    cpu_flush_pending = 0;
+    cpu_set_flush_pending(0);
     cpu_old_paging = 0;
     if (!hard)
         flushmmucache();
     cpu_cache_invalidate();
-    cpu_is_halted = 0;
+    cpu_set_halted(0);
     x86_was_reset = 1;
     cpu_state.exit_request |= EXIT_STATUS_RESET;
     cpu_alt_reset = 0;
@@ -367,7 +367,8 @@ reset_common(int hard)
     in_sys = 0;
 
     shadowbios = shadowbios_write = 0;
-    alt_access = cpu_end_block_after_ins = 0;
+    alt_access = 0;
+    cpu_set_end_block_after_ins(0);
 
     if (hard) {
         reset_on_hlt = hlt_reset_pending = 0;
