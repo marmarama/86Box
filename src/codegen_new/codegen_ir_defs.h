@@ -520,7 +520,12 @@ uop_mark_barrier_dirty_regs(uint32_t uop_type)
 
 #if defined __amd64__ || defined _M_X64
         if (uop_is_mem_access(uop_type)) {
-            mask[0] &= ~((1ULL << IREG_oldpc) | (1ULL << IREG_pc));
+            uop_clear_ir_reg_bit(mask, IREG_oldpc);
+            uop_clear_ir_reg_bit(mask, IREG_pc);
+            uop_clear_ir_reg_bit(mask, IREG_flags_op);
+            uop_clear_ir_reg_bit(mask, IREG_flags_res);
+            uop_clear_ir_reg_bit(mask, IREG_flags_op1);
+            uop_clear_ir_reg_bit(mask, IREG_flags_op2);
         } else
 #endif
         if (uop_is_non_faulting_barrier(uop_type)) {

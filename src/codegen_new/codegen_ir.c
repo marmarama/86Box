@@ -194,19 +194,23 @@ codegen_ir_optimize_liveness(ir_data_t *ir)
         /* Invalidate liveness optimizations across barriers, branches, and loop boundaries.
            At these points, architectural flags and PC states must be live unless the
            barrier is a fast-path memory access that materializes oldpc in its cold stub
-           or a non-faulting control barrier. */
+           (lazy flags remain deferred until a non-memory barrier or consumer) or a
+           non-faulting control barrier. */
         if (uop->type & (UOP_TYPE_BARRIER | UOP_TYPE_ORDER_BARRIER | UOP_TYPE_JUMP_DEST | UOP_TYPE_JUMP)) {
-            flags_barrier_live = FLAGS_ALL_LIVE;
-            cf_live            = 1;
 #if defined __amd64__ || defined _M_X64
-            if (!uop_is_mem_access(uop->type) || (uop->type & UOP_TYPE_JUMP_DEST))
-                pc_live = 1;
+            if (!uop_is_mem_access(uop->type) || (uop->type & UOP_TYPE_JUMP_DEST)) {
+                flags_barrier_live = FLAGS_ALL_LIVE;
+                cf_live            = 1;
+                pc_live            = 1;
+            }
             if ((uop->type & (UOP_TYPE_BARRIER | UOP_TYPE_ORDER_BARRIER)) &&
                 !uop_is_mem_access(uop->type) &&
                 !uop_is_non_faulting_barrier(uop->type))
                 oldpc_live = 1;
 #else
-            pc_live = 1;
+            flags_barrier_live = FLAGS_ALL_LIVE;
+            cf_live            = 1;
+            pc_live            = 1;
             if ((uop->type & (UOP_TYPE_BARRIER | UOP_TYPE_ORDER_BARRIER)) &&
                 !uop_is_non_faulting_barrier(uop->type))
                 oldpc_live = 1;
