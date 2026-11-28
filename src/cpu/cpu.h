@@ -660,6 +660,19 @@ extern uint64_t star;
 
 #ifdef USE_NEW_DYNAREC
 static __inline void
+cpu_update_flat_seg_status(void)
+{
+    if (cpu_state.seg_ds.base == 0 && cpu_state.seg_ds.limit_low == 0 && cpu_state.seg_ds.limit_high == 0xffffffff)
+        cpu_cur_status &= ~CPU_STATUS_NOTFLATDS;
+    else
+        cpu_cur_status |= CPU_STATUS_NOTFLATDS;
+    if (cpu_state.seg_ss.base == 0 && cpu_state.seg_ss.limit_low == 0 && cpu_state.seg_ss.limit_high == 0xffffffff)
+        cpu_cur_status &= ~CPU_STATUS_NOTFLATSS;
+    else
+        cpu_cur_status |= CPU_STATUS_NOTFLATSS;
+}
+
+static __inline void
 cpu_update_fpu_disabled_status(void)
 {
     if (cr0 & 0xc)

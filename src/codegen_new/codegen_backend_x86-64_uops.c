@@ -1525,14 +1525,34 @@ codegen_mem_load_fastpath(codeblock_t *block, uop_t *uop, int dest_reg, int mem_
     codegen_mem_record_slowpath(1, dest_reg, mem_kind, uop->pc, branch_offset, resume_target);
 }
 
+static inline void
+codegen_mem_emit_abs_addr(codeblock_t *block, const uop_t *uop)
+{
+    if (ir_reg_is_invalid(uop->src_reg_a))
+        host_x86_MOV32_REG_IMM(block, REG_ESI, uop->imm_data);
+    else
+        host_x86_LEA_REG_IMM(block, REG_ESI, HOST_REG_GET(uop->src_reg_a_real), uop->imm_data);
+}
+
+static inline void
+codegen_mem_emit_reg_addr(codeblock_t *block, const uop_t *uop, int addr_reg, uint32_t offset)
+{
+    if (ir_reg_is_invalid(uop->src_reg_a)) {
+        host_x86_LEA_REG_IMM(block, REG_ESI, addr_reg, offset);
+        return;
+    }
+    host_x86_LEA_REG_REG(block, REG_ESI, HOST_REG_GET(uop->src_reg_a_real), addr_reg);
+    if (offset)
+        host_x86_ADD32_REG_IMM(block, REG_ESI, offset);
+}
+
 static int
 codegen_MEM_LOAD_ABS(codeblock_t *block, uop_t *uop)
 {
     int dest_reg  = HOST_REG_GET(uop->dest_reg_a_real);
-    int seg_reg   = HOST_REG_GET(uop->src_reg_a_real);
     int dest_size = uop_mem_size_from_type(uop->type, uop->dest_reg_a_real);
 
-    host_x86_LEA_REG_IMM(block, REG_ESI, seg_reg, uop->imm_data);
+    codegen_mem_emit_abs_addr(block, uop);
     codegen_mem_load_fastpath(block, uop, dest_reg, mem_op_kind_from_int_size(dest_size));
 
     return 0;
@@ -1541,21 +1561,16 @@ static int
 codegen_MEM_LOAD_REG(codeblock_t *block, uop_t *uop)
 {
     int dest_reg  = HOST_REG_GET(uop->dest_reg_a_real);
-    int seg_reg   = HOST_REG_GET(uop->src_reg_a_real);
     int addr_reg  = HOST_REG_GET(uop->src_reg_b_real);
     int dest_size = uop_mem_size_from_type(uop->type, uop->dest_reg_a_real);
 
-    if (uop->imm_data) {
-        if (uop->is_a16) {
-            host_x86_LEA_REG_IMM(block, REG_ESI, addr_reg, uop->imm_data);
-            host_x86_AND32_REG_IMM(block, REG_ESI, 0x0000ffff);
-            host_x86_ADD32_REG_REG(block, REG_ESI, seg_reg);
-        } else {
-            host_x86_LEA_REG_REG(block, REG_ESI, seg_reg, addr_reg);
-            host_x86_ADD32_REG_IMM(block, REG_ESI, uop->imm_data);
-        }
+    if (uop->imm_data && uop->is_a16) {
+        host_x86_LEA_REG_IMM(block, REG_ESI, addr_reg, uop->imm_data);
+        host_x86_AND32_REG_IMM(block, REG_ESI, 0x0000ffff);
+        if (!ir_reg_is_invalid(uop->src_reg_a))
+            host_x86_ADD32_REG_REG(block, REG_ESI, HOST_REG_GET(uop->src_reg_a_real));
     } else {
-        host_x86_LEA_REG_REG(block, REG_ESI, seg_reg, addr_reg);
+        codegen_mem_emit_reg_addr(block, uop, addr_reg, uop->imm_data);
     }
     codegen_mem_load_fastpath(block, uop, dest_reg, mem_op_kind_from_int_size(dest_size));
 
@@ -1565,7 +1580,6 @@ static int
 codegen_MEM_LOAD_SINGLE(codeblock_t *block, uop_t *uop)
 {
     int dest_reg = HOST_REG_GET(uop->dest_reg_a_real);
-    int seg_reg  = HOST_REG_GET(uop->src_reg_a_real);
     int addr_reg = HOST_REG_GET(uop->src_reg_b_real);
 
 #    ifdef RECOMPILER_DEBUG
@@ -1573,9 +1587,7 @@ codegen_MEM_LOAD_SINGLE(codeblock_t *block, uop_t *uop)
     if (!REG_IS_D(dest_size))
         fatal("MEM_LOAD_SINGLE - %02x\n", uop->dest_reg_a_real);
 #    endif
-    host_x86_LEA_REG_REG(block, REG_ESI, seg_reg, addr_reg);
-    if (uop->imm_data)
-        host_x86_ADD32_REG_IMM(block, REG_ESI, uop->imm_data);
+    codegen_mem_emit_reg_addr(block, uop, addr_reg, uop->imm_data);
     codegen_mem_load_fastpath(block, uop, dest_reg, MEM_OP_SINGLE);
 
     return 0;
@@ -1584,7 +1596,6 @@ static int
 codegen_MEM_LOAD_DOUBLE(codeblock_t *block, uop_t *uop)
 {
     int dest_reg = HOST_REG_GET(uop->dest_reg_a_real);
-    int seg_reg  = HOST_REG_GET(uop->src_reg_a_real);
     int addr_reg = HOST_REG_GET(uop->src_reg_b_real);
 
 #    ifdef RECOMPILER_DEBUG
@@ -1592,9 +1603,7 @@ codegen_MEM_LOAD_DOUBLE(codeblock_t *block, uop_t *uop)
     if (!REG_IS_D(dest_size))
         fatal("MEM_LOAD_DOUBLE - %02x\n", uop->dest_reg_a_real);
 #    endif
-    host_x86_LEA_REG_REG(block, REG_ESI, seg_reg, addr_reg);
-    if (uop->imm_data)
-        host_x86_ADD32_REG_IMM(block, REG_ESI, uop->imm_data);
+    codegen_mem_emit_reg_addr(block, uop, addr_reg, uop->imm_data);
     codegen_mem_load_fastpath(block, uop, dest_reg, MEM_OP_DOUBLE);
 
     return 0;
@@ -1637,11 +1646,10 @@ codegen_mem_store_fastpath(codeblock_t *block, uop_t *uop, int mem_kind, int src
 static int
 codegen_MEM_STORE_ABS(codeblock_t *block, uop_t *uop)
 {
-    int seg_reg  = HOST_REG_GET(uop->src_reg_a_real);
     int src_reg  = HOST_REG_GET(uop->src_reg_b_real);
     int src_size = uop_mem_size_from_type(uop->type, uop->src_reg_b_real);
 
-    host_x86_LEA_REG_IMM(block, REG_ESI, seg_reg, uop->imm_data);
+    codegen_mem_emit_abs_addr(block, uop);
     host_x86_MOV32_REG_REG(block, REG_ECX, src_reg);
     codegen_mem_store_fastpath(block, uop, mem_op_kind_from_int_size(src_size), 0);
 
@@ -1651,10 +1659,9 @@ codegen_MEM_STORE_ABS(codeblock_t *block, uop_t *uop)
 static int
 codegen_MEM_STORE_IMM_8(codeblock_t *block, uop_t *uop)
 {
-    int seg_reg  = HOST_REG_GET(uop->src_reg_a_real);
     int addr_reg = HOST_REG_GET(uop->src_reg_b_real);
 
-    host_x86_LEA_REG_REG(block, REG_ESI, seg_reg, addr_reg);
+    codegen_mem_emit_reg_addr(block, uop, addr_reg, 0);
     host_x86_MOV8_REG_IMM(block, REG_ECX, uop->imm_data);
     codegen_mem_store_fastpath(block, uop, MEM_OP_B, 0);
 
@@ -1663,10 +1670,9 @@ codegen_MEM_STORE_IMM_8(codeblock_t *block, uop_t *uop)
 static int
 codegen_MEM_STORE_IMM_16(codeblock_t *block, uop_t *uop)
 {
-    int seg_reg  = HOST_REG_GET(uop->src_reg_a_real);
     int addr_reg = HOST_REG_GET(uop->src_reg_b_real);
 
-    host_x86_LEA_REG_REG(block, REG_ESI, seg_reg, addr_reg);
+    codegen_mem_emit_reg_addr(block, uop, addr_reg, 0);
     host_x86_MOV16_REG_IMM(block, REG_ECX, uop->imm_data);
     codegen_mem_store_fastpath(block, uop, MEM_OP_W, 0);
 
@@ -1675,10 +1681,9 @@ codegen_MEM_STORE_IMM_16(codeblock_t *block, uop_t *uop)
 static int
 codegen_MEM_STORE_IMM_32(codeblock_t *block, uop_t *uop)
 {
-    int seg_reg  = HOST_REG_GET(uop->src_reg_a_real);
     int addr_reg = HOST_REG_GET(uop->src_reg_b_real);
 
-    host_x86_LEA_REG_REG(block, REG_ESI, seg_reg, addr_reg);
+    codegen_mem_emit_reg_addr(block, uop, addr_reg, 0);
     host_x86_MOV32_REG_IMM(block, REG_ECX, uop->imm_data);
     codegen_mem_store_fastpath(block, uop, MEM_OP_L, 0);
 
@@ -1688,14 +1693,11 @@ codegen_MEM_STORE_IMM_32(codeblock_t *block, uop_t *uop)
 static int
 codegen_MEM_STORE_REG(codeblock_t *block, uop_t *uop)
 {
-    int seg_reg  = HOST_REG_GET(uop->src_reg_a_real);
     int addr_reg = HOST_REG_GET(uop->src_reg_b_real);
     int src_reg  = HOST_REG_GET(uop->src_reg_c_real);
     int src_size = uop_mem_size_from_type(uop->type, uop->src_reg_c_real);
 
-    host_x86_LEA_REG_REG(block, REG_ESI, seg_reg, addr_reg);
-    if (uop->imm_data)
-        host_x86_ADD32_REG_IMM(block, REG_ESI, uop->imm_data);
+    codegen_mem_emit_reg_addr(block, uop, addr_reg, uop->imm_data);
     if (REG_IS_Q(src_size)) {
         codegen_mem_store_fastpath(block, uop, MEM_OP_Q, src_reg);
     } else {
@@ -1709,7 +1711,6 @@ codegen_MEM_STORE_REG(codeblock_t *block, uop_t *uop)
 static int
 codegen_MEM_STORE_SINGLE(codeblock_t *block, uop_t *uop)
 {
-    int seg_reg  = HOST_REG_GET(uop->src_reg_a_real);
     int addr_reg = HOST_REG_GET(uop->src_reg_b_real);
     int src_reg  = HOST_REG_GET(uop->src_reg_c_real);
 
@@ -1718,9 +1719,7 @@ codegen_MEM_STORE_SINGLE(codeblock_t *block, uop_t *uop)
     if (!REG_IS_D(src_size))
         fatal("MEM_STORE_SINGLE - %02x\n", uop->src_reg_b_real);
 #    endif
-    host_x86_LEA_REG_REG(block, REG_ESI, seg_reg, addr_reg);
-    if (uop->imm_data)
-        host_x86_ADD32_REG_IMM(block, REG_ESI, uop->imm_data);
+    codegen_mem_emit_reg_addr(block, uop, addr_reg, uop->imm_data);
     host_x86_CVTSD2SS_XREG_XREG(block, REG_XMM_TEMP, src_reg);
     codegen_mem_store_fastpath(block, uop, MEM_OP_SINGLE, REG_XMM_TEMP);
 
@@ -1729,7 +1728,6 @@ codegen_MEM_STORE_SINGLE(codeblock_t *block, uop_t *uop)
 static int
 codegen_MEM_STORE_DOUBLE(codeblock_t *block, uop_t *uop)
 {
-    int seg_reg  = HOST_REG_GET(uop->src_reg_a_real);
     int addr_reg = HOST_REG_GET(uop->src_reg_b_real);
     int src_reg  = HOST_REG_GET(uop->src_reg_c_real);
 
@@ -1738,9 +1736,7 @@ codegen_MEM_STORE_DOUBLE(codeblock_t *block, uop_t *uop)
     if (!REG_IS_D(src_size))
         fatal("MEM_STORE_DOUBLE - %02x\n", uop->src_reg_b_real);
 #    endif
-    host_x86_LEA_REG_REG(block, REG_ESI, seg_reg, addr_reg);
-    if (uop->imm_data)
-        host_x86_ADD32_REG_IMM(block, REG_ESI, uop->imm_data);
+    codegen_mem_emit_reg_addr(block, uop, addr_reg, uop->imm_data);
     codegen_mem_store_fastpath(block, uop, MEM_OP_DOUBLE, src_reg);
 
     return 0;

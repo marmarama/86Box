@@ -65,6 +65,11 @@ Skills (`.agents/skills/`): [`run-dos-benchmarks`](.agents/skills/run-dos-benchm
 - **Cause**: `IREG_cycles` held in a host register overwrote cycles deducted by C handlers (`video_timing_write_l`).
 - **Rule**: always sync `IREG_cycles` around slow-path callouts and MMIO handlers.
 
+### 7. Flat `DS`/`SS` (`NOTFLATDS`/`NOTFLATSS`) in Unreal Mode & `MEM_STORE_IMM_*` `imm_data`
+- **Symptom**: BIOS POST hang or data corruption after enabling `FLATDS`/`FLATSS` segment-base elision.
+- **Cause**: Real-mode inlined `MOV seg` / `POP seg` / `LxS` modify `seg.base` without updating `CPU_STATUS_NOTFLATDS`/`SS`, so Unreal Mode (4 GiB cached limits with `CR0.PE == 0`) or a `0 -> 1` `CR0.PE` switch can have `NOTFLAT*` clear while `seg.base != 0`. Additionally, `UOP_MEM_STORE_IMM_8`/`16`/`32` store the **immediate value** in `uop->imm_data` rather than an address offset.
+- **Rule**: gate flat-segment elision on `(cr0 & 1) && !(eflags & VM_FLAG)` (`CPU_STATUS_PMODE` without `V86`), call `cpu_update_flat_seg_status()` on `CR0`/MSW/SMM transitions, clear `codegen_flat_ds`/`ss` on mid-block `DS`/`SS` reloads, and pass `offset = 0` for `MEM_STORE_IMM_*`.
+
 ## 4. Build & Workflow
 
 ### HARD RULES FOR AGENTS

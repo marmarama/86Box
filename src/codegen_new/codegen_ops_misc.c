@@ -712,8 +712,12 @@ ropCWDE(UNUSED(codeblock_t *block), ir_data_t *ir, UNUSED(uint8_t opcode), UNUSE
         }                                                                                      \
         uop_MOV(ir, IREG_16(dest_reg), IREG_temp0_W);                                          \
                                                                                                \
-        if (seg == &cpu_state.seg_ss)                                                          \
+        if (seg == &cpu_state.seg_ds)                                                          \
+            codegen_flat_ds = 0;                                                               \
+        if (seg == &cpu_state.seg_ss) {                                                        \
+            codegen_flat_ss = 0;                                                               \
             CPU_BLOCK_END();                                                                   \
+        }                                                                   \
                                                                                                \
         return op_pc + 1;                                                                      \
     }                                                                                          \
@@ -741,8 +745,12 @@ ropCWDE(UNUSED(codeblock_t *block), ir_data_t *ir, UNUSED(uint8_t opcode), UNUSE
         }                                                   \
         uop_MOV(ir, IREG_32(dest_reg), IREG_temp0);                                            \
                                                                                                \
-        if (seg == &cpu_state.seg_ss)                                                          \
+        if (seg == &cpu_state.seg_ds)                                                          \
+            codegen_flat_ds = 0;                                                               \
+        if (seg == &cpu_state.seg_ss) {                                                        \
+            codegen_flat_ss = 0;                                                               \
             CPU_BLOCK_END();                                                                   \
+        }                                                                   \
                                                                                                \
         return op_pc + 1;                                                                      \
     }

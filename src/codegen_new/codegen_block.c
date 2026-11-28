@@ -1135,8 +1135,8 @@ codegen_block_start_recompile(codeblock_t *block)
     block->TOP = cpu_state.TOP & 7;
     block->flags |= CODEBLOCK_WAS_RECOMPILED;
 
-    codegen_flat_ds = !(block->status & CPU_STATUS_NOTFLATDS);
-    codegen_flat_ss = !(block->status & CPU_STATUS_NOTFLATSS);
+    codegen_flat_ds = (block->status & CPU_STATUS_PMODE) && !(block->status & (CPU_STATUS_V86 | CPU_STATUS_NOTFLATDS));
+    codegen_flat_ss = (block->status & CPU_STATUS_PMODE) && !(block->status & (CPU_STATUS_V86 | CPU_STATUS_NOTFLATSS));
 
     if (block->flags & CODEBLOCK_BYTE_MASK) {
         block->dirty_mask  = &page->byte_dirty_mask[(block->phys >> PAGE_BYTE_MASK_SHIFT) & PAGE_BYTE_MASK_OFFSET_MASK];

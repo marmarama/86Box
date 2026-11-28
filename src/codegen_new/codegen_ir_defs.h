@@ -7,6 +7,8 @@
 
 extern int codegen_flags_changed;
 extern int codegen_last_flags_op;
+extern int codegen_flat_ds;
+extern int codegen_flat_ss;
 
 #define UOP_REG(reg, size, version) ((reg) | (size) | (version << 8))
 
@@ -740,14 +742,28 @@ uop_gen_reg_dst_src2(uint32_t uop_type, ir_data_t *ir, int dest_reg, int src_reg
     uop->dest_reg_a = codegen_reg_write(dest_reg, ir->wr_pos - 1);
 }
 
+static inline ir_reg_t
+codegen_mem_read_seg(uint32_t uop_type, int seg_reg)
+{
+#if defined __amd64__ || defined _M_X64
+    if (uop_is_mem_access(uop_type) && (cr0 & 1) && !(cpu_state.eflags & VM_FLAG) &&
+        ((seg_reg == IREG_DS_base && codegen_flat_ds && !(cpu_cur_status & CPU_STATUS_NOTFLATDS)) ||
+         (seg_reg == IREG_SS_base && codegen_flat_ss && !(cpu_cur_status & CPU_STATUS_NOTFLATSS))))
+        return invalid_ir_reg;
+#else
+    (void) uop_type;
+#endif
+    return codegen_reg_read(seg_reg);
+}
+
 static inline void
 uop_gen_reg_dst_src2_imm(uint32_t uop_type, ir_data_t *ir, int dest_reg, int src_reg_a, int src_reg_b, uint32_t imm)
 {
     uop_t *uop = uop_alloc(ir, uop_type);
 
     uop->type       = uop_type;
-    uop->is_a16     = 0;    
-    uop->src_reg_a  = codegen_reg_read(src_reg_a);
+    uop->is_a16     = 0;
+    uop->src_reg_a  = codegen_mem_read_seg(uop_type, src_reg_a);
     if (src_reg_b == IREG_eaa16) {
         uop->src_reg_b  = codegen_reg_read(IREG_eaaddr);
         uop->is_a16     = 1;
@@ -775,7 +791,7 @@ uop_gen_reg_dst_src_imm(uint32_t uop_type, ir_data_t *ir, int dest_reg, int src_
     uop_t *uop = uop_alloc(ir, uop_type);
 
     uop->type       = uop_type;
-    uop->src_reg_a  = codegen_reg_read(src_reg);
+    uop->src_reg_a  = codegen_mem_read_seg(uop_type, src_reg);
     uop->dest_reg_a = codegen_reg_write(dest_reg, ir->wr_pos - 1);
     uop->imm_data   = imm;
 }
@@ -798,7 +814,7 @@ uop_gen_reg_src2_imm(uint32_t uop_type, ir_data_t *ir, int src_reg_a, int src_re
     uop_t *uop = uop_alloc(ir, uop_type);
 
     uop->type      = uop_type;
-    uop->src_reg_a = codegen_reg_read(src_reg_a);
+    uop->src_reg_a = codegen_mem_read_seg(uop_type, src_reg_a);
     uop->src_reg_b = codegen_reg_read(src_reg_b);
     uop->imm_data  = imm;
 }
@@ -820,7 +836,7 @@ uop_gen_reg_src3_imm(uint32_t uop_type, ir_data_t *ir, int src_reg_a, int src_re
     uop_t *uop = uop_alloc(ir, uop_type);
 
     uop->type      = uop_type;
-    uop->src_reg_a = codegen_reg_read(src_reg_a);
+    uop->src_reg_a = codegen_mem_read_seg(uop_type, src_reg_a);
     uop->src_reg_b = codegen_reg_read(src_reg_b);
     uop->src_reg_c = codegen_reg_read(src_reg_c);
     uop->imm_data  = imm;

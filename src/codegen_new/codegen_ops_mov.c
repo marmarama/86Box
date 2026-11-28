@@ -493,8 +493,12 @@ ropMOV_seg_w(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), uint32_t
         uop_LOAD_SEG(ir, rseg, src_reg);
     }
 
-    if (rseg == &cpu_state.seg_ss)
+    if (rseg == &cpu_state.seg_ds)
+        codegen_flat_ds = 0;
+    if (rseg == &cpu_state.seg_ss) {
+        codegen_flat_ss   = 0;
         codegen_ss_loaded = 1;
+    }
 
     return op_pc + 1;
 }

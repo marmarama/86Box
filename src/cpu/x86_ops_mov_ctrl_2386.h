@@ -205,6 +205,7 @@ opMOV_CRx_r_a16(uint32_t fetchdat)
                 cpu_cur_status &= ~CPU_STATUS_PMODE;
 #ifdef USE_NEW_DYNAREC
             cpu_update_fpu_disabled_status();
+            cpu_update_flat_seg_status();
 #endif
             if ((cpu_state.regs[cpu_rm].l ^ old_cr0) & 0x80000001)
                 seg_desc_cache_update_pages();
@@ -272,6 +273,7 @@ opMOV_CRx_r_a32(uint32_t fetchdat)
                 cpu_cur_status &= ~CPU_STATUS_PMODE;
 #ifdef USE_NEW_DYNAREC
             cpu_update_fpu_disabled_status();
+            cpu_update_flat_seg_status();
 #endif
             if ((cpu_state.regs[cpu_rm].l ^ old_cr0) & 0x80000001)
                 seg_desc_cache_update_pages();

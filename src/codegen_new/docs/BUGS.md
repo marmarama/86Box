@@ -457,3 +457,17 @@ Together, these defects corrupted selector and pointer loads in mixed 16/32-bit 
    ```
    preserving the full 32-bit segment base while accurately wrapping the 16-bit effective address offset.
 
+---
+
+## Bug: Flat `DS`/`SS` Base Elision Hazards (Unreal Mode, PE Transitions, and `MEM_STORE_IMM_*`)
+
+- **Date Discovered**: 2026-11-28 (during Task #18 implementation)
+- **Files**: `src/codegen_new/codegen_ir_defs.h`, `src/codegen_new/codegen_block.c`, `src/codegen_new/codegen_backend_x86-64_uops.c`, `src/cpu/cpu.h`, `src/cpu/x86_ops_mov_ctrl.h`, `src/cpu/x86_ops_mov_ctrl_2386.h`, `src/cpu/x86_ops_pmode.h`, `src/cpu/386_common.c`
+
+### 1. Unreal Mode & `CR0.PE` Transition Desync
+- Real-mode inlined `ropMOV_seg_w`, `ROP_POP_SEG`, and `ropLxS` update `seg_ds.base` / `seg_ss.base` directly in JIT uOps without updating `CPU_STATUS_NOTFLATDS` / `CPU_STATUS_NOTFLATSS`. When BIOS or DOS runs in Unreal Mode (`CR0.PE == 0` with 4 GiB limits cached) or switches `CR0.PE` `0 -> 1` before reloading `DS`/`SS`, `NOTFLAT*` may still be clear while `seg.base != 0`.
+- **Fix**: Gate flat base elision on `(cr0 & 1) && !(cpu_state.eflags & VM_FLAG)` (`CPU_STATUS_PMODE` and `!CPU_STATUS_V86`), call `cpu_update_flat_seg_status()` across `CR0`/MSW/SMM mode transitions, and clear `codegen_flat_ds`/`codegen_flat_ss` on any mid-block `DS`/`SS` reload.
+
+### 2. `UOP_MEM_STORE_IMM_*` `imm_data` Overloading
+- Unlike `UOP_MEM_LOAD_REG` and `UOP_MEM_STORE_REG` (where `uop->imm_data` holds the address displacement), `UOP_MEM_STORE_IMM_8`/`16`/`32` store the **immediate value to write** in `uop->imm_data`. Shared address-generation helpers must pass an explicit `offset = 0` for `MEM_STORE_IMM_*` rather than reading `uop->imm_data`.
+

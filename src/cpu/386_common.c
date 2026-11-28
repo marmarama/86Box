@@ -1508,6 +1508,7 @@ enter_smm(int in_hlt)
     cpu_cur_status &= ~(CPU_STATUS_PMODE | CPU_STATUS_V86);
 #ifdef USE_NEW_DYNAREC
     cpu_update_fpu_disabled_status();
+    cpu_update_flat_seg_status();
 #endif
     CPU_BLOCK_END();
 }
@@ -1628,6 +1629,7 @@ leave_smm(void)
     }
 #ifdef USE_NEW_DYNAREC
     cpu_update_fpu_disabled_status();
+    cpu_update_flat_seg_status();
 #endif
 
     nmi_mask = 1;
