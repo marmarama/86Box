@@ -1276,7 +1276,6 @@ typedef struct mem_slowpath_stub_t {
     int              mem_kind;    /* MEM_OP_* */
     int              dest_reg;    /* destination host reg (load) or src XMM reg (double/qword store) */
     uint32_t         oldpc;       /* guest instruction PC for fault materialization */
-    uint32_t        *misaligned_offset;
     uint32_t        *branch_offset;
     uint8_t         *resume_target;
     mem_cold_flush_t flushes[MAX_MEM_COLD_FLUSHES];
@@ -1316,8 +1315,8 @@ codegen_mem_slowpath_reset(void)
 
 static void
 codegen_mem_record_slowpath(uint8_t is_load, int dest_reg, int mem_kind,
-                            uint32_t oldpc, uint32_t *misaligned_offset,
-                            uint32_t *branch_offset, uint8_t *resume_target)
+                            uint32_t oldpc, uint32_t *branch_offset,
+                            uint8_t *resume_target)
 {
     if (mem_slowpath_count >= MAX_MEM_SLOWPATHS) {
         fatal("codegen_mem_record_slowpath: exceeded MAX_MEM_SLOWPATHS (%d)\n", MAX_MEM_SLOWPATHS);
@@ -1333,7 +1332,6 @@ codegen_mem_record_slowpath(uint8_t is_load, int dest_reg, int mem_kind,
     stub->dest_reg          = dest_reg;
     stub->mem_kind          = mem_kind;
     stub->oldpc             = oldpc;
-    stub->misaligned_offset = misaligned_offset;
     stub->branch_offset     = branch_offset;
     stub->resume_target     = resume_target;
     stub->flush_count       = (uint8_t) pending_cold_flush_count;
@@ -1362,9 +1360,6 @@ codegen_mem_emit_slowpaths(codeblock_t *block)
 
         uint8_t *stub_target = &block_write_data[block_pos];
         patch_disp32(stub->branch_offset, stub_target);
-        if (stub->misaligned_offset) {
-            patch_disp32(stub->misaligned_offset, stub_target);
-        }
 
         codegen_mem_emit_cold_flushes(block, stub);
 
@@ -1452,43 +1447,60 @@ codegen_mem_emit_slowpaths(codeblock_t *block)
     mem_slowpath_count = 0;
 }
 
-static void
-codegen_mem_emit_cross_page_check(codeblock_t *block, int mem_kind, uint32_t **misaligned_offset)
+static int
+mem_op_span(int mem_kind)
 {
-    int span = 0;
-
     if (mem_kind == MEM_OP_W)
-        span = 1;
-    else if (mem_kind == MEM_OP_L || mem_kind == MEM_OP_SINGLE)
-        span = 3;
-    else if (mem_kind == MEM_OP_Q || mem_kind == MEM_OP_DOUBLE)
-        span = 7;
+        return 1;
+    if (mem_kind == MEM_OP_L || mem_kind == MEM_OP_SINGLE)
+        return 3;
+    if (mem_kind == MEM_OP_Q || mem_kind == MEM_OP_DOUBLE)
+        return 7;
+    return 0;
+}
+
+/* Emit inline soft-TLB lookup folded with branchless page-cross detection so
+   each fast-path memory access consumes only one JZ_long BTB entry. */
+static uint32_t *
+codegen_mem_emit_tlb_lookup_and_check(codeblock_t *block, int is_load, int mem_kind, int cross_reg)
+{
+    int span = mem_op_span(mem_kind);
+
+    host_x86_MOV32_REG_REG(block, REG_EDI, REG_ESI);
+    host_x86_SHR32_IMM(block, REG_EDI, 12);
+    if (is_load) {
+        host_x86_MOV64_REG_BASE_INDEX_SHIFT(block, REG_RDI, REG_R12, REG_RDI, 3);
+    } else {
+        intptr_t write_offset = (intptr_t) writelookup2 - (intptr_t) readlookup2;
+        if (write_offset >= INT32_MIN && write_offset <= INT32_MAX) {
+            host_x86_MOV64_REG_BASE_INDEX_SHIFT_OFFSET(block, REG_RDI, REG_R12, REG_RDI, 3, (int32_t) write_offset);
+        } else {
+            host_x86_MOV64_REG_IMM(block, REG_R8, (uint64_t) (uintptr_t) writelookup2);
+            host_x86_MOV64_REG_BASE_INDEX_SHIFT(block, REG_RDI, REG_R8, REG_RDI, 3);
+        }
+    }
 
     if (span) {
-        host_x86_LEA_REG_IMM(block, REG_EDI, REG_ESI, span);
-        host_x86_XOR32_REG_REG(block, REG_EDI, REG_ESI);
-        host_x86_TEST32_REG_IMM(block, REG_EDI, 0xfffff000);
-        *misaligned_offset = host_x86_JNZ_long(block);
+        host_x86_MOV32_REG_REG(block, cross_reg, REG_ESI);
+        host_x86_SHL32_IMM(block, cross_reg, 20);
+        host_x86_ADD32_REG_IMM(block, cross_reg, (uint32_t) span << 20);
+        host_x86_SBB64_REG_REG(block, cross_reg, cross_reg);
+        host_x86_OR64_REG_REG(block, REG_RDI, cross_reg);
     }
+
+    host_x86_CMP64_REG_IMM(block, REG_RDI, (uint32_t) -1);
+    return host_x86_JZ_long(block);
 }
 
 static void
 codegen_mem_load_fastpath(codeblock_t *block, uop_t *uop, int dest_reg, int mem_kind)
 {
-    uint32_t *misaligned_offset = NULL;
     uint32_t *branch_offset;
 
     /* Ensure entire inlined load sequence fits contiguously in the current block */
     codegen_alloc_bytes(block, 80);
 
-    codegen_mem_emit_cross_page_check(block, mem_kind, &misaligned_offset);
-
-    host_x86_MOV32_REG_REG(block, REG_EDI, REG_ESI);
-    host_x86_SHR32_IMM(block, REG_EDI, 12);
-    host_x86_MOV64_REG_BASE_INDEX_SHIFT(block, REG_RDI, REG_R12, REG_RDI, 3);
-
-    host_x86_CMP64_REG_IMM(block, REG_RDI, (uint32_t) -1);
-    branch_offset = host_x86_JZ_long(block);
+    branch_offset = codegen_mem_emit_tlb_lookup_and_check(block, 1, mem_kind, REG_ECX);
 
     switch (mem_kind) {
         case MEM_OP_B:
@@ -1510,7 +1522,7 @@ codegen_mem_load_fastpath(codeblock_t *block, uop_t *uop, int dest_reg, int mem_
     }
 
     uint8_t *resume_target = &block_write_data[block_pos];
-    codegen_mem_record_slowpath(1, dest_reg, mem_kind, uop->pc, misaligned_offset, branch_offset, resume_target);
+    codegen_mem_record_slowpath(1, dest_reg, mem_kind, uop->pc, branch_offset, resume_target);
 }
 
 static int
@@ -1591,26 +1603,13 @@ codegen_MEM_LOAD_DOUBLE(codeblock_t *block, uop_t *uop)
 static void
 codegen_mem_store_fastpath(codeblock_t *block, uop_t *uop, int mem_kind, int src_xmm_reg)
 {
-    uint32_t *misaligned_offset = NULL;
     uint32_t *branch_offset;
-    intptr_t  write_offset = (intptr_t) writelookup2 - (intptr_t) readlookup2;
+    int       cross_reg = (mem_kind >= MEM_OP_Q) ? REG_ECX : REG_R8;
 
     /* Ensure entire inlined store sequence fits contiguously in the current block */
     codegen_alloc_bytes(block, 80);
 
-    codegen_mem_emit_cross_page_check(block, mem_kind, &misaligned_offset);
-
-    host_x86_MOV32_REG_REG(block, REG_EDI, REG_ESI);
-    host_x86_SHR32_IMM(block, REG_EDI, 12);
-    if (write_offset >= INT32_MIN && write_offset <= INT32_MAX) {
-        host_x86_MOV64_REG_BASE_INDEX_SHIFT_OFFSET(block, REG_RDI, REG_R12, REG_RDI, 3, (int32_t) write_offset);
-    } else {
-        host_x86_MOV64_REG_IMM(block, REG_R8, (uint64_t) (uintptr_t) writelookup2);
-        host_x86_MOV64_REG_BASE_INDEX_SHIFT(block, REG_RDI, REG_R8, REG_RDI, 3);
-    }
-
-    host_x86_CMP64_REG_IMM(block, REG_RDI, (uint32_t) -1);
-    branch_offset = host_x86_JZ_long(block);
+    branch_offset = codegen_mem_emit_tlb_lookup_and_check(block, 0, mem_kind, cross_reg);
 
     switch (mem_kind) {
         case MEM_OP_B:
@@ -1632,7 +1631,7 @@ codegen_mem_store_fastpath(codeblock_t *block, uop_t *uop, int mem_kind, int src
     }
 
     uint8_t *resume_target = &block_write_data[block_pos];
-    codegen_mem_record_slowpath(0, src_xmm_reg, mem_kind, uop->pc, misaligned_offset, branch_offset, resume_target);
+    codegen_mem_record_slowpath(0, src_xmm_reg, mem_kind, uop->pc, branch_offset, resume_target);
 }
 
 static int

@@ -2012,6 +2012,13 @@ host_x86_SUB64_REG_REG(codeblock_t *block, int dst_reg, int src_reg)
     codegen_addbyte(block, rex_byte(1, src_reg, 0, dst_reg));
     codegen_addbyte2(block, 0x29, 0xc0 | (dst_reg & 7) | ((src_reg & 7) << 3)); /*SUB dst_reg, src_reg*/
 }
+void
+host_x86_SBB64_REG_REG(codeblock_t *block, int dst_reg, int src_reg)
+{
+    codegen_alloc_bytes(block, 3);
+    codegen_addbyte(block, rex_byte(1, src_reg, 0, dst_reg));
+    codegen_addbyte2(block, 0x19, 0xc0 | (dst_reg & 7) | ((src_reg & 7) << 3)); /*SBB dst_reg, src_reg*/
+}
 
 void
 host_x86_TEST8_REG(codeblock_t *block, int src_host_reg, int dst_host_reg)

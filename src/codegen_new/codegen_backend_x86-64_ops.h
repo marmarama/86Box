@@ -204,6 +204,7 @@ void host_x86_SUB8_REG_REG(codeblock_t *block, int dst_reg, int src_reg);
 void host_x86_SUB16_REG_REG(codeblock_t *block, int dst_reg, int src_reg);
 void host_x86_SUB32_REG_REG(codeblock_t *block, int dst_reg, int src_reg);
 void host_x86_SUB64_REG_REG(codeblock_t *block, int dst_reg, int src_reg);
+void host_x86_SBB64_REG_REG(codeblock_t *block, int dst_reg, int src_reg);
 
 void host_x86_TEST8_REG(codeblock_t *block, int src_host_reg, int dst_host_reg);
 void host_x86_TEST16_REG(codeblock_t *block, int src_host_reg, int dst_host_reg);
