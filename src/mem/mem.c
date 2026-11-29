@@ -111,6 +111,51 @@ static uint32_t mmu_last_read_vpage  = 0xffffffff;
 static uint8_t  mmu_last_read_user   = 0;
 static uint32_t mmu_last_write_vpage = 0xffffffff;
 static uint8_t  mmu_last_write_user  = 0;
+static uint8_t  mmu_last_write_rw    = 0;
+
+/* Direct-mapped virtual-to-(physical + mem_mapping_t) TLB for slowpath reads/writes
+   (MMIO, LFB, VGA) when paging is active. Avoids re-walking PDE/PTE via
+   mmutranslatereal() and probing the 8 MiB read/write_mapping arrays on every
+   LFB pixel write or MMIO register access.
+   Tag layout: [19:0] vpage | [39:20] phys_page | [59:40] gen | [63:60] cpl_mask */
+#define MMU_SLOW_TLB_BITS  10
+#define MMU_SLOW_TLB_SIZE  (1 << MMU_SLOW_TLB_BITS)
+#define MMU_SLOW_TLB_MASK  (MMU_SLOW_TLB_SIZE - 1)
+#define MMU_SLOW_GEN_SHIFT 40
+#define MMU_SLOW_GEN_MAX   0xfffffu
+#define MMU_SLOW_KEY_MASK  0x0fffff00000fffffULL
+
+typedef struct mmu_slow_tlb_entry_t {
+    uint64_t       tag;
+    mem_mapping_t *map;
+} mmu_slow_tlb_entry_t;
+
+static mmu_slow_tlb_entry_t mmu_slow_read_tlb[MMU_SLOW_TLB_SIZE];
+static mmu_slow_tlb_entry_t mmu_slow_write_tlb[MMU_SLOW_TLB_SIZE];
+static uint32_t             mmu_slow_read_gen      = 1;
+static uint32_t             mmu_slow_write_gen     = 1;
+static uint64_t             mmu_slow_read_gen_tag  = 1ULL << MMU_SLOW_GEN_SHIFT;
+static uint64_t             mmu_slow_write_gen_tag = 1ULL << MMU_SLOW_GEN_SHIFT;
+
+static __inline void
+mmu_slow_invalidate_read(void)
+{
+    if (++mmu_slow_read_gen > MMU_SLOW_GEN_MAX) {
+        memset(mmu_slow_read_tlb, 0, sizeof(mmu_slow_read_tlb));
+        mmu_slow_read_gen = 1;
+    }
+    mmu_slow_read_gen_tag = (uint64_t) mmu_slow_read_gen << MMU_SLOW_GEN_SHIFT;
+}
+
+static __inline void
+mmu_slow_invalidate_write(void)
+{
+    if (++mmu_slow_write_gen > MMU_SLOW_GEN_MAX) {
+        memset(mmu_slow_write_tlb, 0, sizeof(mmu_slow_write_tlb));
+        mmu_slow_write_gen = 1;
+    }
+    mmu_slow_write_gen_tag = (uint64_t) mmu_slow_write_gen << MMU_SLOW_GEN_SHIFT;
+}
 
 /* The lookup tables. */
 page_t *page_lookup[1048576] = { 0 };
@@ -288,6 +333,8 @@ resetreadlookup(void)
     writelookup_supv_count = 0;
     mmu_last_read_vpage    = 0xffffffff;
     mmu_last_write_vpage   = 0xffffffff;
+    mmu_slow_invalidate_read();
+    mmu_slow_invalidate_write();
 }
 
 void
@@ -311,6 +358,8 @@ flushmmucache(void)
     writelookup_supv_count = 0;
     mmu_last_read_vpage    = 0xffffffff;
     mmu_last_write_vpage   = 0xffffffff;
+    mmu_slow_invalidate_read();
+    mmu_slow_invalidate_write();
     mmuflush++;
     mem_tlb_flush_full++;
     vram_writelookup_active = 0;
@@ -336,6 +385,7 @@ flushmmucache_write(void)
     memset(writelookup_is_supv, 0, sizeof(writelookup_is_supv));
     writelookup_supv_count = 0;
     mmu_last_write_vpage   = 0xffffffff;
+    mmu_slow_invalidate_write();
     mmuflush++;
     vram_writelookup_active = 0;
 }
@@ -374,6 +424,8 @@ flushmmucache_nopc(void)
     writelookup_supv_count = 0;
     mmu_last_read_vpage    = 0xffffffff;
     mmu_last_write_vpage   = 0xffffffff;
+    mmu_slow_invalidate_read();
+    mmu_slow_invalidate_write();
     vram_writelookup_active = 0;
 }
 
@@ -557,6 +609,7 @@ record_mmu_last_perm(uint32_t addr, int rw, uint32_t perm)
     if (rw) {
         mmu_last_write_vpage = addr >> 12;
         mmu_last_write_user  = (!cpl_override && ((perm & 6) == 6)) ? 1 : 0;
+        mmu_last_write_rw    = (!cpl_override && (perm & 2)) ? 1 : 0;
     } else {
         mmu_last_read_vpage = addr >> 12;
         mmu_last_read_user  = (!cpl_override && (perm & 4)) ? 1 : 0;
@@ -1141,35 +1194,152 @@ write_mem_w(uint32_t addr, uint16_t val)
     }
 }
 
+#ifdef __GNUC__
+#    define MEM_LIKELY(x)   __builtin_expect(!!(x), 1)
+#    define MEM_UNLIKELY(x) __builtin_expect(!!(x), 0)
+#    define MEM_NOINLINE    __attribute__((noinline))
+#else
+#    define MEM_LIKELY(x)   (x)
+#    define MEM_UNLIKELY(x) (x)
+#    ifdef _MSC_VER
+#        define MEM_NOINLINE __declspec(noinline)
+#    else
+#        define MEM_NOINLINE
+#    endif
+#endif
+
+static uint32_t MEM_NOINLINE
+mem_translate_read_miss(uint32_t addr, mem_mapping_t **map_out, int *ok_out)
+{
+    uint64_t a = mmutranslate_read(addr);
+    if (a > 0xffffffffULL) {
+        *ok_out = 0;
+        return 0;
+    }
+
+    uint32_t phys = (uint32_t) a & rammask;
+    *ok_out       = 1;
+    if (cpu_cache_enabled) {
+        *map_out = NULL;
+        return phys;
+    }
+
+    mem_mapping_t *map = read_mapping[phys >> MEM_GRANULARITY_BITS];
+    *map_out           = map;
+    if (!cpl_override) {
+        uint8_t               cpl_mask = mmu_last_read_user ? 0x0f : 0x07;
+        uint32_t              vpage    = addr >> 12;
+        uint32_t              ppage    = phys >> 12;
+        mmu_slow_tlb_entry_t *e        = &mmu_slow_read_tlb[vpage & MMU_SLOW_TLB_MASK];
+        e->tag = ((uint64_t) cpl_mask << 60) | mmu_slow_read_gen_tag | ((uint64_t) ppage << 20) | vpage;
+        e->map = map;
+    }
+    return phys;
+}
+
+static uint32_t MEM_NOINLINE
+mem_translate_write_miss(uint32_t addr, mem_mapping_t **map_out, int *ok_out)
+{
+    uint64_t a = mmutranslate_write(addr);
+    if (a > 0xffffffffULL) {
+        *ok_out = 0;
+        return 0;
+    }
+
+    uint32_t phys = (uint32_t) a & rammask;
+    *ok_out       = 1;
+    if (cpu_cache_enabled) {
+        *map_out = NULL;
+        return phys;
+    }
+
+    mem_mapping_t *map = write_mapping[phys >> MEM_GRANULARITY_BITS];
+    *map_out           = map;
+    if (!cpl_override) {
+        uint8_t cpl_mask = mmu_last_write_user ? 0x0f : (mmu_last_write_rw ? 0x07 : 0);
+        if (cpl_mask) {
+            uint32_t              vpage = addr >> 12;
+            uint32_t              ppage = phys >> 12;
+            mmu_slow_tlb_entry_t *e     = &mmu_slow_write_tlb[vpage & MMU_SLOW_TLB_MASK];
+            e->tag = ((uint64_t) cpl_mask << 60) | mmu_slow_write_gen_tag | ((uint64_t) ppage << 20) | vpage;
+            e->map = map;
+        }
+    }
+    return phys;
+}
+
+static __inline int
+mem_translate_read(uint32_t addr, uint32_t *phys_out, mem_mapping_t **map_out)
+{
+    if (cr0 >> 31) {
+        if (MEM_LIKELY(!cpu_cache_enabled && !cpl_override)) {
+            uint32_t                    vpage = addr >> 12;
+            const mmu_slow_tlb_entry_t *e     = &mmu_slow_read_tlb[vpage & MMU_SLOW_TLB_MASK];
+            uint64_t                    tag   = e->tag;
+            if (MEM_LIKELY((tag & MMU_SLOW_KEY_MASK) == ((uint64_t) vpage | mmu_slow_read_gen_tag) &&
+                             (tag & (1ULL << (60 + CPL))))) {
+                *phys_out = (((uint32_t) (tag >> 20) << 12) | (addr & 0xfffu)) & rammask;
+                *map_out  = e->map;
+                return 1;
+            }
+        }
+        int ok    = 0;
+        *phys_out = mem_translate_read_miss(addr, map_out, &ok);
+        return ok;
+    }
+
+    uint32_t phys = addr & rammask;
+    *phys_out     = phys;
+    *map_out      = cpu_cache_enabled ? NULL : read_mapping[phys >> MEM_GRANULARITY_BITS];
+    return 1;
+}
+
+static __inline int
+mem_translate_write(uint32_t addr, uint32_t *phys_out, mem_mapping_t **map_out)
+{
+    if (cr0 >> 31) {
+        if (MEM_LIKELY(!cpu_cache_enabled && !cpl_override)) {
+            uint32_t                    vpage = addr >> 12;
+            const mmu_slow_tlb_entry_t *e     = &mmu_slow_write_tlb[vpage & MMU_SLOW_TLB_MASK];
+            uint64_t                    tag   = e->tag;
+            if (MEM_LIKELY((tag & MMU_SLOW_KEY_MASK) == ((uint64_t) vpage | mmu_slow_write_gen_tag) &&
+                             (tag & (1ULL << (60 + CPL))))) {
+                *phys_out = (((uint32_t) (tag >> 20) << 12) | (addr & 0xfffu)) & rammask;
+                *map_out  = e->map;
+                return 1;
+            }
+        }
+        int ok    = 0;
+        *phys_out = mem_translate_write_miss(addr, map_out, &ok);
+        return ok;
+    }
+
+    uint32_t phys = addr & rammask;
+    *phys_out     = phys;
+    *map_out      = cpu_cache_enabled ? NULL : write_mapping[phys >> MEM_GRANULARITY_BITS];
+    return 1;
+}
+
 uint8_t
 readmembl(uint32_t addr)
 {
     mem_mapping_t *map;
-    uint64_t       a;
 
     GDBSTUB_MEM_ACCESS(addr, GDBSTUB_MEM_READ, 1);
 #ifdef USE_DEBUG_REGS_486
     mem_debug_check_addr(addr, read_type);
 #endif
 
-    addr64           = (uint64_t) addr;
     mem_logical_addr = addr;
 
     high_page = 0;
 
-    if (cr0 >> 31) {
-        a      = mmutranslate_read(addr);
-        addr64 = (uint32_t) a;
+    if (!mem_translate_read(addr, &addr, &map))
+        return 0xff;
 
-        if (a > 0xffffffffULL)
-            return 0xff;
-    }
-    addr = (uint32_t) (addr64 & rammask);
-
-    if (cpu_cache_enabled)
+    if (MEM_UNLIKELY(cpu_cache_enabled))
         return mem_cpu_cache_read(addr, 1);
 
-    map = read_mapping[addr >> MEM_GRANULARITY_BITS];
     if (map && map->read_b)
         return map->read_b(addr, map->priv);
 
@@ -1180,14 +1350,12 @@ void
 writemembl(uint32_t addr, uint8_t val)
 {
     mem_mapping_t *map;
-    uint64_t       a;
 
     GDBSTUB_MEM_ACCESS(addr, GDBSTUB_MEM_WRITE, 1);
 #ifdef USE_DEBUG_REGS_486
     mem_debug_check_addr(addr, 2);
 #endif
 
-    addr64           = (uint64_t) addr;
     mem_logical_addr = addr;
 
     high_page = 0;
@@ -1197,21 +1365,14 @@ writemembl(uint32_t addr, uint8_t val)
         return;
     }
 
-    if (cr0 >> 31) {
-        a      = mmutranslate_write(addr);
-        addr64 = (uint32_t) a;
+    if (!mem_translate_write(addr, &addr, &map))
+        return;
 
-        if (a > 0xffffffffULL)
-            return;
-    }
-    addr = (uint32_t) (addr64 & rammask);
-
-    if (cpu_cache_enabled) {
+    if (MEM_UNLIKELY(cpu_cache_enabled)) {
         mem_cpu_cache_write(addr, 1, val);
         return;
     }
 
-    map = write_mapping[addr >> MEM_GRANULARITY_BITS];
     if (map && map->write_b)
         map->write_b(addr, val, map->priv);
 }
@@ -1283,13 +1444,15 @@ readmemwl(uint32_t addr)
     mem_mapping_t *map;
     uint64_t       a;
 
+#if defined(USE_GDBSTUB) || defined(USE_DEBUG_REGS_486)
     addr64a[0] = addr;
     addr64a[1] = addr + 1;
-#ifdef USE_DEBUG_REGS_486
+#    ifdef USE_DEBUG_REGS_486
     mem_debug_check_addr(addr, read_type);
     mem_debug_check_addr(addr + 1, read_type);
-#endif
+#    endif
     GDBSTUB_MEM_ACCESS_FAST(addr64a, GDBSTUB_MEM_READ, 2);
+#endif
 
     mem_logical_addr = addr;
 
@@ -1317,21 +1480,11 @@ readmemwl(uint32_t addr)
             return *(uint16_t *) (*rl2 + addr);
     }
 
-    if (cr0 >> 31) {
-        a          = mmutranslate_read(addr);
-        addr64a[0] = (uint32_t) a;
+    if (!mem_translate_read(addr, &addr, &map))
+        return 0xffff;
 
-        if (a > 0xffffffffULL)
-            return 0xffff;
-    } else
-        addr64a[0] = (uint64_t) addr;
-
-    addr = addr64a[0] & rammask;
-
-    if (cpu_cache_enabled)
+    if (MEM_UNLIKELY(cpu_cache_enabled))
         return mem_cpu_cache_read(addr, 2);
-
-    map = read_mapping[addr >> MEM_GRANULARITY_BITS];
 
     if (map && map->read_w)
         return map->read_w(addr, map->priv);
@@ -1349,13 +1502,15 @@ writememwl(uint32_t addr, uint16_t val)
     mem_mapping_t *map;
     uint64_t       a;
 
+#if defined(USE_GDBSTUB) || defined(USE_DEBUG_REGS_486)
     addr64a[0] = addr;
     addr64a[1] = addr + 1;
-#ifdef USE_DEBUG_REGS_486
+#    ifdef USE_DEBUG_REGS_486
     mem_debug_check_addr(addr, 2);
     mem_debug_check_addr(addr + 1, 2);
-#endif
+#    endif
     GDBSTUB_MEM_ACCESS_FAST(addr64a, GDBSTUB_MEM_WRITE, 2);
+#endif
 
     mem_logical_addr = addr;
 
@@ -1399,22 +1554,13 @@ writememwl(uint32_t addr, uint16_t val)
         return;
     }
 
-    if (cr0 >> 31) {
-        a          = mmutranslate_write(addr);
-        addr64a[0] = (uint32_t) a;
+    if (!mem_translate_write(addr, &addr, &map))
+        return;
 
-        if (a > 0xffffffffULL)
-            return;
-    }
-
-    addr = addr64a[0] & rammask;
-
-    if (cpu_cache_enabled) {
+    if (MEM_UNLIKELY(cpu_cache_enabled)) {
         mem_cpu_cache_write(addr, 2, val);
         return;
     }
-
-    map = write_mapping[addr >> MEM_GRANULARITY_BITS];
 
     if (map && map->write_w) {
         map->write_w(addr, val, map->priv);
@@ -1545,13 +1691,15 @@ readmemll(uint32_t addr)
     int            i;
     uint64_t       a = 0x0000000000000000ULL;
 
+#if defined(USE_GDBSTUB) || defined(USE_DEBUG_REGS_486)
     for (i = 0; i < 4; i++) {
         addr64a[i] = (uint64_t) (addr + i);
-#ifdef USE_DEBUG_REGS_486
+#    ifdef USE_DEBUG_REGS_486
         mem_debug_check_addr(addr + i, read_type);
-#endif
+#    endif
     }
     GDBSTUB_MEM_ACCESS_FAST(addr64a, GDBSTUB_MEM_READ, 4);
+#endif
 
     mem_logical_addr = addr;
 
@@ -1593,20 +1741,11 @@ readmemll(uint32_t addr)
             return *(uint32_t *) (*rl2 + addr);
     }
 
-    if (cr0 >> 31) {
-        a          = mmutranslate_read(addr);
-        addr64a[0] = (uint32_t) a;
+    if (!mem_translate_read(addr, &addr, &map))
+        return 0xffffffff;
 
-        if (a > 0xffffffffULL)
-            return 0xffffffff;
-    }
-
-    addr = addr64a[0] & rammask;
-
-    if (cpu_cache_enabled)
+    if (MEM_UNLIKELY(cpu_cache_enabled))
         return mem_cpu_cache_read(addr, 4);
-
-    map = read_mapping[addr >> MEM_GRANULARITY_BITS];
 
     if (map && map->read_l)
         return map->read_l(addr, map->priv);
@@ -1627,13 +1766,15 @@ writememll(uint32_t addr, uint32_t val)
     int            i;
     uint64_t       a = 0x0000000000000000ULL;
 
+#if defined(USE_GDBSTUB) || defined(USE_DEBUG_REGS_486)
     for (i = 0; i < 4; i++) {
         addr64a[i] = (uint64_t) (addr + i);
-#ifdef USE_DEBUG_REGS_486
+#    ifdef USE_DEBUG_REGS_486
         mem_debug_check_addr(addr + i, 2);
-#endif
+#    endif
     }
     GDBSTUB_MEM_ACCESS_FAST(addr64a, GDBSTUB_MEM_WRITE, 4);
+#endif
 
     mem_logical_addr = addr;
 
@@ -1689,22 +1830,13 @@ writememll(uint32_t addr, uint32_t val)
         return;
     }
 
-    if (cr0 >> 31) {
-        a          = mmutranslate_write(addr);
-        addr64a[0] = (uint32_t) a;
+    if (!mem_translate_write(addr, &addr, &map))
+        return;
 
-        if (a > 0xffffffffULL)
-            return;
-    }
-
-    addr = addr64a[0] & rammask;
-
-    if (cpu_cache_enabled) {
+    if (MEM_UNLIKELY(cpu_cache_enabled)) {
         mem_cpu_cache_write(addr, 4, val);
         return;
     }
-
-    map = write_mapping[addr >> MEM_GRANULARITY_BITS];
 
     if (map && map->write_l) {
         map->write_l(addr, val, map->priv);
@@ -1849,13 +1981,15 @@ readmemql(uint32_t addr)
     int            i;
     uint64_t       a = 0x0000000000000000ULL;
 
+#if defined(USE_GDBSTUB) || defined(USE_DEBUG_REGS_486)
     for (i = 0; i < 8; i++) {
         addr64a[i] = (uint64_t) (addr + i);
-#ifdef USE_DEBUG_REGS_486
+#    ifdef USE_DEBUG_REGS_486
         mem_debug_check_addr(addr + i, read_type);
-#endif
+#    endif
     }
     GDBSTUB_MEM_ACCESS_FAST(addr64a, GDBSTUB_MEM_READ, 8);
+#endif
 
     mem_logical_addr = addr;
 
@@ -1896,20 +2030,11 @@ readmemql(uint32_t addr)
             return *(uint64_t *) (*rl2 + addr);
     }
 
-    if (cr0 >> 31) {
-        a          = mmutranslate_read(addr);
-        addr64a[0] = (uint32_t) a;
+    if (!mem_translate_read(addr, &addr, &map))
+        return 0xffffffffffffffffULL;
 
-        if (a > 0xffffffffULL)
-            return 0xffffffffffffffffULL;
-    }
-
-    addr = addr64a[0] & rammask;
-
-    if (cpu_cache_enabled)
+    if (MEM_UNLIKELY(cpu_cache_enabled))
         return mem_cpu_cache_read(addr, 8);
-
-    map = read_mapping[addr >> MEM_GRANULARITY_BITS];
 
     if (map && map->read_l)
         return map->read_l(addr, map->priv) |
@@ -1941,13 +2066,15 @@ writememql(uint32_t addr, uint64_t val)
     int            i;
     uint64_t       a = 0x0000000000000000ULL;
 
+#if defined(USE_GDBSTUB) || defined(USE_DEBUG_REGS_486)
     for (i = 0; i < 8; i++) {
         addr64a[i] = (uint64_t) (addr + i);
-#ifdef USE_DEBUG_REGS_486
+#    ifdef USE_DEBUG_REGS_486
         mem_debug_check_addr(addr + i, 2);
-#endif
+#    endif
     }
     GDBSTUB_MEM_ACCESS_FAST(addr64a, GDBSTUB_MEM_WRITE, 8);
+#endif
 
     mem_logical_addr = addr;
 
@@ -2003,20 +2130,13 @@ writememql(uint32_t addr, uint64_t val)
         return;
     }
 
-    if (cr0 >> 31) {
-        addr64a[0] = mmutranslate_write(addr);
-        if (addr64a[0] > 0xffffffffULL)
-            return;
-    }
+    if (!mem_translate_write(addr, &addr, &map))
+        return;
 
-    addr = addr64a[0] & rammask;
-
-    if (cpu_cache_enabled) {
+    if (MEM_UNLIKELY(cpu_cache_enabled)) {
         mem_cpu_cache_write(addr, 8, val);
         return;
     }
-
-    map = write_mapping[addr >> MEM_GRANULARITY_BITS];
 
     if (map && map->write_l) {
         map->write_l(addr, val, map->priv);

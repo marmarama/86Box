@@ -2248,6 +2248,17 @@ svga_read_common(uint32_t addr, uint8_t linear, void *priv)
     return ret;
 }
 
+static void
+#ifdef __GNUC__
+__attribute__((noinline))
+#elif defined(_MSC_VER)
+__declspec(noinline)
+#endif
+svga_write_linear_slow(uint32_t addr, uint8_t val, svga_t *svga)
+{
+    svga_write_common(addr, val, 1, svga);
+}
+
 void
 svga_write(uint32_t addr, uint8_t val, void *priv)
 {
@@ -2257,7 +2268,24 @@ svga_write(uint32_t addr, uint8_t val, void *priv)
 void
 svga_write_linear(uint32_t addr, uint8_t val, void *priv)
 {
-    svga_write_common(addr, val, 1, priv);
+    svga_t *svga = (svga_t *) priv;
+
+    /* Leaf fast path for flat linear write-mode-0 packed pixels: avoids pushing
+       a full stack frame and stack canary from svga_write_common(). */
+    if (svga->fast && !svga->translate_address && svga->writemode == 0 &&
+        !(svga->gdcreg[3] & 7) && !(svga->adv_flags & FLAG_LATCH8) &&
+        (svga->gdcreg[6] & 1) && (svga->writemask & 0x0f) == 0x0f) {
+        cycles -= svga->monitor->mon_video_timing_write_b;
+        addr &= svga->decode_mask;
+        if (addr >= svga->vram_max)
+            return;
+        addr &= svga->vram_mask;
+        svga->changedvram[addr >> 12] = svga->monitor->mon_changeframecount;
+        svga->vram[addr]              = val;
+        return;
+    }
+
+    svga_write_linear_slow(addr, val, svga);
 }
 
 uint8_t
@@ -2383,8 +2411,13 @@ svga_writeb_linear(uint32_t addr, uint8_t val, void *priv)
     svga->vram[addr]              = val;
 }
 
-void
-svga_writew_common(uint32_t addr, uint16_t val, uint8_t linear, void *priv)
+static void
+#ifdef __GNUC__
+__attribute__((noinline))
+#elif defined(_MSC_VER)
+__declspec(noinline)
+#endif
+svga_writew_common_slow(uint32_t addr, uint16_t val, uint8_t linear, void *priv)
 {
     svga_t *svga = (svga_t *) priv;
 
@@ -2428,6 +2461,27 @@ svga_writew_common(uint32_t addr, uint16_t val, uint8_t linear, void *priv)
 }
 
 void
+svga_writew_common(uint32_t addr, uint16_t val, uint8_t linear, void *priv)
+{
+    svga_t *svga = (svga_t *) priv;
+
+    if (!linear || !svga->fast || svga->translate_address) {
+        svga_writew_common_slow(addr, val, linear, priv);
+        return;
+    }
+
+    cycles -= svga->monitor->mon_video_timing_write_w;
+
+    addr &= svga->decode_mask;
+    if (addr >= svga->vram_max)
+        return;
+    addr &= svga->vram_mask;
+
+    svga->changedvram[addr >> 12]   = svga->monitor->mon_changeframecount;
+    *(uint16_t *) &svga->vram[addr] = val;
+}
+
+void
 svga_writew(uint32_t addr, uint16_t val, void *priv)
 {
     svga_writew_common(addr, val, 0, priv);
@@ -2439,8 +2493,13 @@ svga_writew_linear(uint32_t addr, uint16_t val, void *priv)
     svga_writew_common(addr, val, 1, priv);
 }
 
-void
-svga_writel_common(uint32_t addr, uint32_t val, uint8_t linear, void *priv)
+static void
+#ifdef __GNUC__
+__attribute__((noinline))
+#elif defined(_MSC_VER)
+__declspec(noinline)
+#endif
+svga_writel_common_slow(uint32_t addr, uint32_t val, uint8_t linear, void *priv)
 {
     svga_t *svga = (svga_t *) priv;
 
@@ -2489,6 +2548,29 @@ svga_writel_common(uint32_t addr, uint32_t val, uint8_t linear, void *priv)
         }
         return;
     }
+    if (addr >= svga->vram_max)
+        return;
+
+    addr &= svga->vram_mask;
+
+    svga->changedvram[addr >> 12]   = svga->monitor->mon_changeframecount;
+    *(uint32_t *) &svga->vram[addr] = val;
+}
+
+void
+svga_writel_common(uint32_t addr, uint32_t val, uint8_t linear, void *priv)
+{
+    svga_t *svga = (svga_t *) priv;
+
+    /* Out-of-line slow helper keeps the linear fastpath frame/push-free. */
+    if (!linear || !svga->fast || svga->translate_address) {
+        svga_writel_common_slow(addr, val, linear, priv);
+        return;
+    }
+
+    cycles -= svga->monitor->mon_video_timing_write_l;
+
+    addr &= svga->decode_mask;
     if (addr >= svga->vram_max)
         return;
 
