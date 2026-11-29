@@ -1200,8 +1200,10 @@ codegen_ir_compile(ir_data_t *ir, codeblock_t *block)
     }
     codegen_reg_process_dead_list(ir);
     codegen_dump_begin_block();
-    block_write_data = codeblock_allocator_get_ptr(block->head_mem_block);
-    block_pos        = 0;
+    block->head_mem_block = codegen_allocator_allocate(NULL, get_block_nr(block));
+    block->data           = codeblock_allocator_get_ptr(block->head_mem_block);
+    block_write_data      = block->data;
+    block_pos             = 0;
     codegen_backend_prologue(block);
     uint16_t prologue_end_off = codegen_dump_get_pos(block_pos);
 
@@ -1351,6 +1353,7 @@ codegen_ir_compile(ir_data_t *ir, codeblock_t *block)
 
     uint16_t epilogue_pos_off = codegen_dump_get_pos(block_pos);
     codegen_backend_epilogue(block);
+    codegen_allocator_commit(block->head_mem_block, (uint32_t) block_pos);
     codegen_stats.host_bytes_emitted += (uint64_t) block_pos;
     codegen_dump_record_chunk(block_write_data, (uint32_t) block_pos);
 

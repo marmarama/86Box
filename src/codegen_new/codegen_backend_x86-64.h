@@ -11,7 +11,8 @@
 
 #define HASH(l)     ((l) & 0x3ffff)
 
-#define BLOCK_MAX   0x3c0
+extern int codegen_block_limit;
+#define BLOCK_MAX   codegen_block_limit
 
 #define CODEGEN_BACKEND_HAS_MOV_IMM
 

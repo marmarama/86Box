@@ -1034,6 +1034,7 @@ codegen_backend_init(void)
 
     build_loadstore_routines(&codeblock[block_current]);
 
+    codegen_allocator_commit(codeblock[block_current].head_mem_block, (uint32_t) block_pos);
     block_write_data = NULL;
 
     asm(

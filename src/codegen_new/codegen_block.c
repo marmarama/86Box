@@ -935,21 +935,41 @@ codegen_delete_block(codeblock_t *block)
 void
 codegen_delete_random_block(int required_mem_block)
 {
-    static uint32_t evict_probe = 0;
-    uint32_t block_nr = evict_probe & BLOCK_MASK;
+    static uint32_t evict_probe   = 0;
+    uint32_t        block_nr      = evict_probe & BLOCK_MASK;
+    uint32_t        best_block_nr = 0;
+    uint64_t        best_score    = UINT64_MAX;
+    int             seen          = 0;
 
-    while (1) {
+    for (uint32_t step = 0; step < BLOCK_SIZE; step++) {
         if (block_nr && block_nr != (uint32_t) block_current) {
             codeblock_t *block = &codeblock[block_nr];
 
             if (block->valid && (!required_mem_block || block->head_mem_block)) {
-                evict_probe = (block_nr + 1) & BLOCK_MASK;
-                codegen_stats.evictions_random++;
-                delete_block(block);
-                return;
+                uint64_t link_weight = ((block->first_incoming_link != LINK_NONE) ? 2ull : 0ull)
+                                     + ((block->links[0].target_block != BLOCK_INVALID) ? 1ull : 0ull)
+                                     + ((block->links[1].target_block != BLOCK_INVALID) ? 1ull : 0ull);
+                uint64_t score = (link_weight << 60) | (block->exec_count & ((1ull << 60) - 1ull));
+
+                if (score == 0) {
+                    best_block_nr = block_nr;
+                    break;
+                }
+                if (score < best_score) {
+                    best_score    = score;
+                    best_block_nr = block_nr;
+                }
+                if (++seen >= 16)
+                    break;
             }
         }
         block_nr = (block_nr + 1) & BLOCK_MASK;
+    }
+
+    if (best_block_nr) {
+        evict_probe = (best_block_nr + 1) & BLOCK_MASK;
+        codegen_stats.evictions_random++;
+        delete_block(&codeblock[best_block_nr]);
     }
 }
 
@@ -1096,8 +1116,7 @@ codegen_block_start_recompile(codeblock_t *block)
         codegen_allocator_free(block->head_mem_block);
         block->head_mem_block = NULL;
     }
-    block->head_mem_block = codegen_allocator_allocate(NULL, block_current);
-    block->data           = codeblock_allocator_get_ptr(block->head_mem_block);
+    block->data = NULL;
 
     /* Preserve monotonic CPU_STATUS_MASK superset bits captured at codegen_block_init
        so toggling states (e.g. FPU_UINT64 / FPU_DISABLED) cannot downgrade the block. */

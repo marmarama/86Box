@@ -90,18 +90,21 @@ static inline void
 codegen_alloc_bytes(codeblock_t *block, int size)
 {
     if (block_pos > ((BLOCK_MAX - size) - JMP_LEN_BYTES)) {
-        /*Current block is full. Allocate a new block*/
+        /*Current reservation is full. Chain into a fresh slab reservation*/
         struct mem_block_t *new_block = codegen_allocator_allocate(block->head_mem_block, get_block_nr(block));
         uint8_t            *new_ptr   = codeblock_allocator_get_ptr(new_block);
+        uint32_t            disp      = (uint32_t) ((uintptr_t) new_ptr - (uintptr_t) &block_write_data[block_pos + JMP_LEN_BYTES]);
 
-        /*Add a jump instruction to the new block*/
-        codegen_addbyte(block, 0xe9); /*JMP*/
-        codegen_addlong(block, (uintptr_t) new_ptr - (uintptr_t) &block_write_data[block_pos + 4]);
+        /*Write direct E9 JMP rel32 into old chunk without triggering new BLOCK_MAX*/
+        block_write_data[block_pos] = 0xe9;
+        memcpy(&block_write_data[block_pos + 1], &disp, sizeof(disp));
+        block_pos += JMP_LEN_BYTES;
 
+        codegen_allocator_commit_prev(block->head_mem_block, (uint32_t) block_pos);
         codegen_stats.host_bytes_emitted += (uint64_t) block_pos;
         codegen_dump_record_chunk(block_write_data, (uint32_t) block_pos);
 
-        /*Set write address to start of new block*/
+        /*Set write address to start of new slab reservation*/
         block_pos        = 0;
         block_write_data = new_ptr;
     }

@@ -345,6 +345,7 @@ codegen_allocate_new_block(codeblock_t *block)
     /*Add a jump instruction to the new block*/
     *(uint32_t *) &block_write_data[block_pos] = OPCODE_B | OFFSET26(offset);
 
+    codegen_allocator_commit_prev(block->head_mem_block, (uint32_t) (block_pos + 4));
     codegen_dump_record_chunk(block_write_data, (uint32_t) (block_pos + 4));
 
     /*Set write address to start of new block*/

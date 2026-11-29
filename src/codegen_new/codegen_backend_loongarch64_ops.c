@@ -241,6 +241,7 @@ codegen_allocate_new_block(codeblock_t *block)
       and the jump lands in never-allocated JIT memory -> SIGILL. */
     *(uint32_t *) &block_write_data[block_pos] = OPCODE_B | br26_packed(offset);
 
+    codegen_allocator_commit_prev(block->head_mem_block, (uint32_t) (block_pos + 4));
     codegen_dump_record_chunk(block_write_data, (uint32_t) (block_pos + 4));
 
     /*Set write address to start of new block*/

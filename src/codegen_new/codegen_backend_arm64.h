@@ -16,7 +16,8 @@
 
 #define HASH(l)     ((l) &0x1ffff)
 
-#define BLOCK_MAX   0x3c0
+extern int codegen_block_limit;
+#define BLOCK_MAX   codegen_block_limit
 
 /* Let generic uop emitters use backend-specific immediate store helpers. */
 #define CODEGEN_BACKEND_HAS_MOV_IMM
