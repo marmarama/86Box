@@ -985,9 +985,10 @@ dynarec_link_previous_block(codeblock_t *dst_block, uint32_t prev_block_nr, int 
         int exit_idx = prev_exit_idx;
         if (src_block->valid &&
             src_block->_cs == dst_block->_cs) {
-            uint32_t dst_pc = (src_block->status & CPU_STATUS_USE32) ?
-                              (dst_block->pc - dst_block->_cs) :
-                              ((dst_block->pc - dst_block->_cs) & 0xffff);
+            /* Match full segment-relative offset without masking & 0xffff: genuine
+               16-bit targets already satisfy (pc - _cs) <= 0xffff, whereas masking
+               would alias >64 KiB Unreal/0x66-prefix targets onto [0..0xffff]. */
+            uint32_t dst_pc = dst_block->pc - dst_block->_cs;
             if ((src_block->exit_type == BLOCK_EXIT_RET || src_block->links[exit_idx].target_pc == dst_pc) &&
                 !((src_block->status ^ dst_block->status) & (CPU_STATUS_FLAGS | CPU_STATUS_NOTFLATDS | CPU_STATUS_NOTFLATSS)) &&
                 !(src_block->status & ~dst_block->status & (CPU_STATUS_FPU_DISABLED | CPU_STATUS_FPU_UINT64)) &&

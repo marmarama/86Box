@@ -189,6 +189,9 @@ ropRET_16(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), UNUSED(uint
     ADD_SP(ir, 2);
     uop_MOVZX(ir, IREG_pc, IREG_temp0_W);
 
+    /* Safe in real, V86 (stack32 forced 0), and 16-bit pmode: IREG_pc is zero-extended
+       to 16 bits, dynarec_link_previous_block() enforces matching _cs and CPU_STATUS_FLAGS,
+       and LINK_REAL / LINK_PMODE + LINK_SAME_PAGE gate real/V86 links independently. */
     if (!stack32) {
         block->exit_type          = BLOCK_EXIT_RET;
         block->links[0].target_pc = BLOCK_PC_INVALID;
@@ -235,6 +238,7 @@ ropRET_imm_16(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), UNUSED(
 
     codegen_mark_code_present(block, cs + op_pc, 2);
 
+    /* Same !stack32 invariant as ropRET_16; skip 32-bit SS (Win98 32->16 thunks). */
     if (!stack32) {
         block->exit_type          = BLOCK_EXIT_RET;
         block->links[0].target_pc = BLOCK_PC_INVALID;

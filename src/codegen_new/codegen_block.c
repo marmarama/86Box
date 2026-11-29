@@ -775,9 +775,7 @@ codegen_link_exit(codeblock_t *src_block, int exit_idx, codeblock_t *dst_block)
     uint32_t src_block_nr = get_block_nr(src_block);
     link->target_block = get_block_nr(dst_block);
     if (src_block->exit_type == BLOCK_EXIT_RET) {
-        uint32_t ret_pc = (src_block->status & CPU_STATUS_USE32) ?
-                              (dst_block->pc - dst_block->_cs) :
-                              ((dst_block->pc - dst_block->_cs) & 0xffff);
+        uint32_t ret_pc = dst_block->pc - dst_block->_cs;
         patch_link_ret_pc(link, ret_pc);
         patch_ret_miss_target(src_block);
     }
