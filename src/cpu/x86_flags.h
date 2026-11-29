@@ -68,9 +68,9 @@ enum {
 };
 
 static __inline int
-ZF_SET(void)
+flags_zf_eval(uint32_t f_op, uint32_t f_res, uint16_t f_flags)
 {
-    switch (cpu_state.flags_op) {
+    switch (f_op) {
         case FLAGS_ZN8:
         case FLAGS_ZN16:
         case FLAGS_ZN32:
@@ -105,7 +105,7 @@ ZF_SET(void)
         case FLAGS_SHRD16:
         case FLAGS_SHRD32:
 #endif
-            return !cpu_state.flags_res;
+            return !f_res;
 
 #ifdef USE_NEW_DYNAREC
         case FLAGS_ROL8:
@@ -118,7 +118,84 @@ ZF_SET(void)
         case FLAGS_IMUL32:
 #endif
         case FLAGS_UNKNOWN:
-            return cpu_state.flags & Z_FLAG;
+            return f_flags & Z_FLAG;
+
+#ifndef USE_NEW_DYNAREC
+        default:
+            return 0;
+#endif
+    }
+#ifdef USE_NEW_DYNAREC
+    return 0;
+#endif
+}
+
+static __inline int
+ZF_SET(void)
+{
+    return flags_zf_eval(cpu_state.flags_op, cpu_state.flags_res, cpu_state.flags);
+}
+
+static __inline int
+flags_nf_eval(uint32_t f_op, uint32_t f_res, uint16_t f_flags)
+{
+    switch (f_op) {
+        case FLAGS_ZN8:
+        case FLAGS_ADD8:
+        case FLAGS_SUB8:
+        case FLAGS_SHL8:
+        case FLAGS_SHR8:
+        case FLAGS_SAR8:
+        case FLAGS_INC8:
+        case FLAGS_DEC8:
+#ifdef USE_NEW_DYNAREC
+        case FLAGS_ADC8:
+        case FLAGS_SBC8:
+#endif
+            return f_res & 0x80;
+
+        case FLAGS_ZN16:
+        case FLAGS_ADD16:
+        case FLAGS_SUB16:
+        case FLAGS_SHL16:
+        case FLAGS_SHR16:
+        case FLAGS_SAR16:
+        case FLAGS_INC16:
+        case FLAGS_DEC16:
+#ifdef USE_NEW_DYNAREC
+        case FLAGS_ADC16:
+        case FLAGS_SBC16:
+        case FLAGS_SHRD16:
+#endif
+            return f_res & 0x8000;
+
+        case FLAGS_ZN32:
+        case FLAGS_ADD32:
+        case FLAGS_SUB32:
+        case FLAGS_SHL32:
+        case FLAGS_SHR32:
+        case FLAGS_SAR32:
+        case FLAGS_INC32:
+        case FLAGS_DEC32:
+#ifdef USE_NEW_DYNAREC
+        case FLAGS_ADC32:
+        case FLAGS_SBC32:
+        case FLAGS_SHRD32:
+#endif
+            return f_res & 0x80000000;
+
+#ifdef USE_NEW_DYNAREC
+        case FLAGS_ROL8:
+        case FLAGS_ROL16:
+        case FLAGS_ROL32:
+        case FLAGS_ROR8:
+        case FLAGS_ROR16:
+        case FLAGS_ROR32:
+        case FLAGS_IMUL16:
+        case FLAGS_IMUL32:
+#endif
+        case FLAGS_UNKNOWN:
+            return f_flags & N_FLAG;
 
 #ifndef USE_NEW_DYNAREC
         default:
@@ -133,50 +210,48 @@ ZF_SET(void)
 static __inline int
 NF_SET(void)
 {
-    switch (cpu_state.flags_op) {
+    return flags_nf_eval(cpu_state.flags_op, cpu_state.flags_res, cpu_state.flags);
+}
+
+static __inline int
+flags_pf_eval(uint32_t f_op, uint32_t f_res, uint16_t f_flags)
+{
+    switch (f_op) {
         case FLAGS_ZN8:
-        case FLAGS_ADD8:
-        case FLAGS_SUB8:
-        case FLAGS_SHL8:
-        case FLAGS_SHR8:
-        case FLAGS_SAR8:
-        case FLAGS_INC8:
-        case FLAGS_DEC8:
-#ifdef USE_NEW_DYNAREC
-        case FLAGS_ADC8:
-        case FLAGS_SBC8:
-#endif
-            return cpu_state.flags_res & 0x80;
-
         case FLAGS_ZN16:
-        case FLAGS_ADD16:
-        case FLAGS_SUB16:
-        case FLAGS_SHL16:
-        case FLAGS_SHR16:
-        case FLAGS_SAR16:
-        case FLAGS_INC16:
-        case FLAGS_DEC16:
-#ifdef USE_NEW_DYNAREC
-        case FLAGS_ADC16:
-        case FLAGS_SBC16:
-        case FLAGS_SHRD16:
-#endif
-            return cpu_state.flags_res & 0x8000;
-
         case FLAGS_ZN32:
+        case FLAGS_ADD8:
+        case FLAGS_ADD16:
         case FLAGS_ADD32:
+        case FLAGS_SUB8:
+        case FLAGS_SUB16:
         case FLAGS_SUB32:
+        case FLAGS_SHL8:
+        case FLAGS_SHL16:
         case FLAGS_SHL32:
+        case FLAGS_SHR8:
+        case FLAGS_SHR16:
         case FLAGS_SHR32:
+        case FLAGS_SAR8:
+        case FLAGS_SAR16:
         case FLAGS_SAR32:
+        case FLAGS_INC8:
+        case FLAGS_INC16:
         case FLAGS_INC32:
+        case FLAGS_DEC8:
+        case FLAGS_DEC16:
         case FLAGS_DEC32:
 #ifdef USE_NEW_DYNAREC
+        case FLAGS_ADC8:
+        case FLAGS_ADC16:
         case FLAGS_ADC32:
+        case FLAGS_SBC8:
+        case FLAGS_SBC16:
         case FLAGS_SBC32:
+        case FLAGS_SHRD16:
         case FLAGS_SHRD32:
 #endif
-            return cpu_state.flags_res & 0x80000000;
+            return znptable8[f_res & 0xff] & P_FLAG;
 
 #ifdef USE_NEW_DYNAREC
         case FLAGS_ROL8:
@@ -189,7 +264,7 @@ NF_SET(void)
         case FLAGS_IMUL32:
 #endif
         case FLAGS_UNKNOWN:
-            return cpu_state.flags & N_FLAG;
+            return f_flags & P_FLAG;
 
 #ifndef USE_NEW_DYNAREC
         default:
@@ -204,55 +279,107 @@ NF_SET(void)
 static __inline int
 PF_SET(void)
 {
-    switch (cpu_state.flags_op) {
+    /* Load flags_res at 32-bit width so PF checks after JIT 32-bit flushes avoid STLI stalls. */
+    uint32_t f_res = *(const volatile uint32_t *) &cpu_state.flags_res;
+    return flags_pf_eval(cpu_state.flags_op, f_res, cpu_state.flags);
+}
+
+static __inline int
+flags_vf_eval(uint32_t f_op, uint32_t f_res, uint32_t f_op1, uint32_t f_op2, uint16_t f_flags)
+{
+    switch (f_op) {
         case FLAGS_ZN8:
         case FLAGS_ZN16:
         case FLAGS_ZN32:
-        case FLAGS_ADD8:
-        case FLAGS_ADD16:
-        case FLAGS_ADD32:
-        case FLAGS_SUB8:
-        case FLAGS_SUB16:
-        case FLAGS_SUB32:
-        case FLAGS_SHL8:
-        case FLAGS_SHL16:
-        case FLAGS_SHL32:
-        case FLAGS_SHR8:
-        case FLAGS_SHR16:
-        case FLAGS_SHR32:
         case FLAGS_SAR8:
         case FLAGS_SAR16:
         case FLAGS_SAR32:
-        case FLAGS_INC8:
-        case FLAGS_INC16:
-        case FLAGS_INC32:
-        case FLAGS_DEC8:
-        case FLAGS_DEC16:
-        case FLAGS_DEC32:
+            return 0;
+
 #ifdef USE_NEW_DYNAREC
         case FLAGS_ADC8:
-        case FLAGS_ADC16:
-        case FLAGS_ADC32:
-        case FLAGS_SBC8:
-        case FLAGS_SBC16:
-        case FLAGS_SBC32:
-        case FLAGS_SHRD16:
-        case FLAGS_SHRD32:
 #endif
-            return znptable8[cpu_state.flags_res & 0xff] & P_FLAG;
+        case FLAGS_ADD8:
+        case FLAGS_INC8:
+            return !((f_op1 ^ f_op2) & 0x80) && ((f_op1 ^ f_res) & 0x80);
+#ifdef USE_NEW_DYNAREC
+        case FLAGS_ADC16:
+#endif
+        case FLAGS_ADD16:
+        case FLAGS_INC16:
+            return !((f_op1 ^ f_op2) & 0x8000) && ((f_op1 ^ f_res) & 0x8000);
+#ifdef USE_NEW_DYNAREC
+        case FLAGS_ADC32:
+#endif
+        case FLAGS_ADD32:
+        case FLAGS_INC32:
+            return !((f_op1 ^ f_op2) & 0x80000000) && ((f_op1 ^ f_res) & 0x80000000);
+
+#ifdef USE_NEW_DYNAREC
+        case FLAGS_SBC8:
+#endif
+        case FLAGS_SUB8:
+        case FLAGS_DEC8:
+            return ((f_op1 ^ f_op2) & (f_op1 ^ f_res) & 0x80);
+#ifdef USE_NEW_DYNAREC
+        case FLAGS_SBC16:
+#endif
+        case FLAGS_SUB16:
+        case FLAGS_DEC16:
+            return ((f_op1 ^ f_op2) & (f_op1 ^ f_res) & 0x8000);
+#ifdef USE_NEW_DYNAREC
+        case FLAGS_SBC32:
+#endif
+        case FLAGS_SUB32:
+        case FLAGS_DEC32:
+            return ((f_op1 ^ f_op2) & (f_op1 ^ f_res) & 0x80000000);
+
+        case FLAGS_SHL8:
+            return (((f_op1 << f_op2) ^ (f_op1 << (f_op2 - 1))) & 0x80);
+        case FLAGS_SHL16:
+            return (((f_op1 << f_op2) ^ (f_op1 << (f_op2 - 1))) & 0x8000);
+        case FLAGS_SHL32:
+            return (((f_op1 << f_op2) ^ (f_op1 << (f_op2 - 1))) & 0x80000000);
+
+        case FLAGS_SHR8:
+            return ((f_op2 == 1) && (f_op1 & 0x80));
+        case FLAGS_SHR16:
+            return ((f_op2 == 1) && (f_op1 & 0x8000));
+        case FLAGS_SHR32:
+            return ((f_op2 == 1) && (f_op1 & 0x80000000));
 
 #ifdef USE_NEW_DYNAREC
         case FLAGS_ROL8:
+            return (f_res ^ (f_res >> 7)) & 1;
         case FLAGS_ROL16:
+            return (f_res ^ (f_res >> 15)) & 1;
         case FLAGS_ROL32:
+            return (f_res ^ (f_res >> 31)) & 1;
+
         case FLAGS_ROR8:
+            return (f_res ^ (f_res >> 1)) & 0x40;
         case FLAGS_ROR16:
+            return (f_res ^ (f_res >> 1)) & 0x4000;
         case FLAGS_ROR32:
-        case FLAGS_IMUL16:
-        case FLAGS_IMUL32:
+            return (f_res ^ (f_res >> 1)) & 0x40000000;
+
+        case FLAGS_SHRD16:
+            return ((f_res ^ f_op1) & 0x8000) ? 1 : 0;
+        case FLAGS_SHRD32:
+            return ((f_res ^ f_op1) & 0x80000000) ? 1 : 0;
+
+        case FLAGS_IMUL16: {
+            int32_t templ = (int32_t) (int16_t) (uint16_t) f_op1 * (int32_t) (int16_t) (uint16_t) f_op2;
+            return ((templ >> 15) != 0 && (templ >> 15) != -1);
+        }
+        case FLAGS_IMUL32: {
+            int64_t temp64 = (int64_t) (int32_t) f_op1 * (int64_t) (int32_t) f_op2;
+            return ((temp64 >> 31) != 0 && (temp64 >> 31) != -1);
+        }
 #endif
+
         case FLAGS_UNKNOWN:
-            return cpu_state.flags & P_FLAG;
+            return f_flags & V_FLAG;
 
 #ifndef USE_NEW_DYNAREC
         default:
@@ -267,99 +394,73 @@ PF_SET(void)
 static __inline int
 VF_SET(void)
 {
-    switch (cpu_state.flags_op) {
+    return flags_vf_eval(cpu_state.flags_op, cpu_state.flags_res, cpu_state.flags_op1, cpu_state.flags_op2, cpu_state.flags);
+}
+
+static __inline int
+flags_af_eval(uint32_t f_op, uint32_t f_res, uint32_t f_op1, uint32_t f_op2, uint16_t f_flags)
+{
+    switch (f_op) {
         case FLAGS_ZN8:
         case FLAGS_ZN16:
         case FLAGS_ZN32:
+        case FLAGS_SHL8:
+        case FLAGS_SHL16:
+        case FLAGS_SHL32:
+        case FLAGS_SHR8:
+        case FLAGS_SHR16:
+        case FLAGS_SHR32:
         case FLAGS_SAR8:
         case FLAGS_SAR16:
         case FLAGS_SAR32:
+#ifdef USE_NEW_DYNAREC
+        case FLAGS_SHRD16:
+        case FLAGS_SHRD32:
+#endif
             return 0;
+
+        case FLAGS_ADD8:
+        case FLAGS_ADD16:
+        case FLAGS_ADD32:
+        case FLAGS_INC8:
+        case FLAGS_INC16:
+        case FLAGS_INC32:
+            return ((f_op1 & 0xF) + (f_op2 & 0xF)) & 0x10;
 
 #ifdef USE_NEW_DYNAREC
         case FLAGS_ADC8:
-#endif
-        case FLAGS_ADD8:
-        case FLAGS_INC8:
-            return !((cpu_state.flags_op1 ^ cpu_state.flags_op2) & 0x80) && ((cpu_state.flags_op1 ^ cpu_state.flags_res) & 0x80);
-#ifdef USE_NEW_DYNAREC
+            return ((f_res & 0xf) < (f_op1 & 0xf)) || ((f_res & 0xf) == (f_op1 & 0xf) && f_op2 == 0xff);
         case FLAGS_ADC16:
-#endif
-        case FLAGS_ADD16:
-        case FLAGS_INC16:
-            return !((cpu_state.flags_op1 ^ cpu_state.flags_op2) & 0x8000) && ((cpu_state.flags_op1 ^ cpu_state.flags_res) & 0x8000);
-#ifdef USE_NEW_DYNAREC
+            return ((f_res & 0xf) < (f_op1 & 0xf)) || ((f_res & 0xf) == (f_op1 & 0xf) && f_op2 == 0xffff);
         case FLAGS_ADC32:
+            return ((f_res & 0xf) < (f_op1 & 0xf)) || ((f_res & 0xf) == (f_op1 & 0xf) && f_op2 == 0xffffffff);
 #endif
-        case FLAGS_ADD32:
-        case FLAGS_INC32:
-            return !((cpu_state.flags_op1 ^ cpu_state.flags_op2) & 0x80000000) && ((cpu_state.flags_op1 ^ cpu_state.flags_res) & 0x80000000);
+
+        case FLAGS_SUB8:
+        case FLAGS_SUB16:
+        case FLAGS_SUB32:
+        case FLAGS_DEC8:
+        case FLAGS_DEC16:
+        case FLAGS_DEC32:
+            return ((f_op1 & 0xF) - (f_op2 & 0xF)) & 0x10;
 
 #ifdef USE_NEW_DYNAREC
         case FLAGS_SBC8:
-#endif
-        case FLAGS_SUB8:
-        case FLAGS_DEC8:
-            return ((cpu_state.flags_op1 ^ cpu_state.flags_op2) & (cpu_state.flags_op1 ^ cpu_state.flags_res) & 0x80);
-#ifdef USE_NEW_DYNAREC
         case FLAGS_SBC16:
-#endif
-        case FLAGS_SUB16:
-        case FLAGS_DEC16:
-            return ((cpu_state.flags_op1 ^ cpu_state.flags_op2) & (cpu_state.flags_op1 ^ cpu_state.flags_res) & 0x8000);
-#ifdef USE_NEW_DYNAREC
         case FLAGS_SBC32:
-#endif
-        case FLAGS_SUB32:
-        case FLAGS_DEC32:
-            return ((cpu_state.flags_op1 ^ cpu_state.flags_op2) & (cpu_state.flags_op1 ^ cpu_state.flags_res) & 0x80000000);
+            return ((f_op1 & 0xf) < (f_op2 & 0xf)) || ((f_op1 & 0xf) == (f_op2 & 0xf) && (f_res & 0xf) != 0);
 
-        case FLAGS_SHL8:
-            return (((cpu_state.flags_op1 << cpu_state.flags_op2) ^ (cpu_state.flags_op1 << (cpu_state.flags_op2 - 1))) & 0x80);
-        case FLAGS_SHL16:
-            return (((cpu_state.flags_op1 << cpu_state.flags_op2) ^ (cpu_state.flags_op1 << (cpu_state.flags_op2 - 1))) & 0x8000);
-        case FLAGS_SHL32:
-            return (((cpu_state.flags_op1 << cpu_state.flags_op2) ^ (cpu_state.flags_op1 << (cpu_state.flags_op2 - 1))) & 0x80000000);
-
-        case FLAGS_SHR8:
-            return ((cpu_state.flags_op2 == 1) && (cpu_state.flags_op1 & 0x80));
-        case FLAGS_SHR16:
-            return ((cpu_state.flags_op2 == 1) && (cpu_state.flags_op1 & 0x8000));
-        case FLAGS_SHR32:
-            return ((cpu_state.flags_op2 == 1) && (cpu_state.flags_op1 & 0x80000000));
-
-#ifdef USE_NEW_DYNAREC
         case FLAGS_ROL8:
-            return (cpu_state.flags_res ^ (cpu_state.flags_res >> 7)) & 1;
         case FLAGS_ROL16:
-            return (cpu_state.flags_res ^ (cpu_state.flags_res >> 15)) & 1;
         case FLAGS_ROL32:
-            return (cpu_state.flags_res ^ (cpu_state.flags_res >> 31)) & 1;
-
         case FLAGS_ROR8:
-            return (cpu_state.flags_res ^ (cpu_state.flags_res >> 1)) & 0x40;
         case FLAGS_ROR16:
-            return (cpu_state.flags_res ^ (cpu_state.flags_res >> 1)) & 0x4000;
         case FLAGS_ROR32:
-            return (cpu_state.flags_res ^ (cpu_state.flags_res >> 1)) & 0x40000000;
-
-        case FLAGS_SHRD16:
-            return ((cpu_state.flags_res ^ cpu_state.flags_op1) & 0x8000) ? 1 : 0;
-        case FLAGS_SHRD32:
-            return ((cpu_state.flags_res ^ cpu_state.flags_op1) & 0x80000000) ? 1 : 0;
-
-        case FLAGS_IMUL16: {
-            int32_t templ = (int32_t) (int16_t) (uint16_t) cpu_state.flags_op1 * (int32_t) (int16_t) (uint16_t) cpu_state.flags_op2;
-            return ((templ >> 15) != 0 && (templ >> 15) != -1);
-        }
-        case FLAGS_IMUL32: {
-            int64_t temp64 = (int64_t) (int32_t) cpu_state.flags_op1 * (int64_t) (int32_t) cpu_state.flags_op2;
-            return ((temp64 >> 31) != 0 && (temp64 >> 31) != -1);
-        }
+        case FLAGS_IMUL16:
+        case FLAGS_IMUL32:
 #endif
-
         case FLAGS_UNKNOWN:
-            return cpu_state.flags & V_FLAG;
+            return f_flags & A_FLAG;
 
 #ifndef USE_NEW_DYNAREC
         default:
@@ -374,67 +475,100 @@ VF_SET(void)
 static __inline int
 AF_SET(void)
 {
-    switch (cpu_state.flags_op) {
-        case FLAGS_ZN8:
-        case FLAGS_ZN16:
-        case FLAGS_ZN32:
-        case FLAGS_SHL8:
-        case FLAGS_SHL16:
-        case FLAGS_SHL32:
-        case FLAGS_SHR8:
-        case FLAGS_SHR16:
-        case FLAGS_SHR32:
-        case FLAGS_SAR8:
-        case FLAGS_SAR16:
-        case FLAGS_SAR32:
-#ifdef USE_NEW_DYNAREC
-        case FLAGS_SHRD16:
-        case FLAGS_SHRD32:
-#endif
-            return 0;
+    return flags_af_eval(cpu_state.flags_op, cpu_state.flags_res, cpu_state.flags_op1, cpu_state.flags_op2, cpu_state.flags);
+}
 
+static __inline int
+flags_cf_eval(uint32_t f_op, uint32_t f_res, uint32_t f_op1, uint32_t f_op2, uint16_t f_flags)
+{
+    switch (f_op) {
         case FLAGS_ADD8:
+            return ((f_op1 + f_op2) & 0x100) ? 1 : 0;
         case FLAGS_ADD16:
+            return ((f_op1 + f_op2) & 0x10000) ? 1 : 0;
         case FLAGS_ADD32:
-        case FLAGS_INC8:
-        case FLAGS_INC16:
-        case FLAGS_INC32:
-            return ((cpu_state.flags_op1 & 0xF) + (cpu_state.flags_op2 & 0xF)) & 0x10;
+            return (f_res < f_op1);
 
 #ifdef USE_NEW_DYNAREC
         case FLAGS_ADC8:
-            return ((cpu_state.flags_res & 0xf) < (cpu_state.flags_op1 & 0xf)) || ((cpu_state.flags_res & 0xf) == (cpu_state.flags_op1 & 0xf) && cpu_state.flags_op2 == 0xff);
+            return (f_res < f_op1) || (f_res == f_op1 && f_op2 == 0xff);
         case FLAGS_ADC16:
-            return ((cpu_state.flags_res & 0xf) < (cpu_state.flags_op1 & 0xf)) || ((cpu_state.flags_res & 0xf) == (cpu_state.flags_op1 & 0xf) && cpu_state.flags_op2 == 0xffff);
+            return (f_res < f_op1) || (f_res == f_op1 && f_op2 == 0xffff);
         case FLAGS_ADC32:
-            return ((cpu_state.flags_res & 0xf) < (cpu_state.flags_op1 & 0xf)) || ((cpu_state.flags_res & 0xf) == (cpu_state.flags_op1 & 0xf) && cpu_state.flags_op2 == 0xffffffff);
+            return (f_res < f_op1) || (f_res == f_op1 && f_op2 == 0xffffffff);
 #endif
 
         case FLAGS_SUB8:
         case FLAGS_SUB16:
         case FLAGS_SUB32:
-        case FLAGS_DEC8:
-        case FLAGS_DEC16:
-        case FLAGS_DEC32:
-            return ((cpu_state.flags_op1 & 0xF) - (cpu_state.flags_op2 & 0xF)) & 0x10;
+            return (f_op1 < f_op2);
 
 #ifdef USE_NEW_DYNAREC
         case FLAGS_SBC8:
         case FLAGS_SBC16:
         case FLAGS_SBC32:
-            return ((cpu_state.flags_op1 & 0xf) < (cpu_state.flags_op2 & 0xf)) || ((cpu_state.flags_op1 & 0xf) == (cpu_state.flags_op2 & 0xf) && (cpu_state.flags_res & 0xf) != 0);
+            return (f_op1 < f_op2) || (f_op1 == f_op2 && f_res != 0);
+#endif
 
+        case FLAGS_SHL8:
+            return ((f_op1 << (f_op2 - 1)) & 0x80) ? 1 : 0;
+        case FLAGS_SHL16:
+            return ((f_op1 << (f_op2 - 1)) & 0x8000) ? 1 : 0;
+        case FLAGS_SHL32:
+            return ((f_op1 << (f_op2 - 1)) & 0x80000000) ? 1 : 0;
+
+        case FLAGS_SHR8:
+        case FLAGS_SHR16:
+        case FLAGS_SHR32:
+#ifdef USE_NEW_DYNAREC
+        case FLAGS_SHRD16:
+        case FLAGS_SHRD32:
+#endif
+            return (f_op1 >> (f_op2 - 1)) & 1;
+
+        case FLAGS_SAR8:
+            return ((int8_t) f_op1 >> (f_op2 - 1)) & 1;
+        case FLAGS_SAR16:
+            return ((int16_t) f_op1 >> (f_op2 - 1)) & 1;
+        case FLAGS_SAR32:
+            return ((int32_t) f_op1 >> (f_op2 - 1)) & 1;
+
+        case FLAGS_ZN8:
+        case FLAGS_ZN16:
+        case FLAGS_ZN32:
+            return 0;
+
+#ifdef USE_NEW_DYNAREC
         case FLAGS_ROL8:
         case FLAGS_ROL16:
         case FLAGS_ROL32:
+            return f_res & 1;
+
         case FLAGS_ROR8:
+            return (f_res & 0x80) ? 1 : 0;
         case FLAGS_ROR16:
+            return (f_res & 0x8000) ? 1 : 0;
         case FLAGS_ROR32:
-        case FLAGS_IMUL16:
-        case FLAGS_IMUL32:
+            return (f_res & 0x80000000) ? 1 : 0;
+
+        case FLAGS_IMUL16: {
+            int32_t templ = (int32_t) (int16_t) (uint16_t) f_op1 * (int32_t) (int16_t) (uint16_t) f_op2;
+            return ((templ >> 15) != 0 && (templ >> 15) != -1);
+        }
+        case FLAGS_IMUL32: {
+            int64_t temp64 = (int64_t) (int32_t) f_op1 * (int64_t) (int32_t) f_op2;
+            return ((temp64 >> 31) != 0 && (temp64 >> 31) != -1);
+        }
 #endif
+
+        case FLAGS_DEC8:
+        case FLAGS_DEC16:
+        case FLAGS_DEC32:
+        case FLAGS_INC8:
+        case FLAGS_INC16:
+        case FLAGS_INC32:
         case FLAGS_UNKNOWN:
-            return cpu_state.flags & A_FLAG;
+            return f_flags & C_FLAG;
 
 #ifndef USE_NEW_DYNAREC
         default:
@@ -449,123 +583,32 @@ AF_SET(void)
 static __inline int
 CF_SET(void)
 {
-    switch (cpu_state.flags_op) {
-        case FLAGS_ADD8:
-            return ((cpu_state.flags_op1 + cpu_state.flags_op2) & 0x100) ? 1 : 0;
-        case FLAGS_ADD16:
-            return ((cpu_state.flags_op1 + cpu_state.flags_op2) & 0x10000) ? 1 : 0;
-        case FLAGS_ADD32:
-            return (cpu_state.flags_res < cpu_state.flags_op1);
-
-#ifdef USE_NEW_DYNAREC
-        case FLAGS_ADC8:
-            return (cpu_state.flags_res < cpu_state.flags_op1) || (cpu_state.flags_res == cpu_state.flags_op1 && cpu_state.flags_op2 == 0xff);
-        case FLAGS_ADC16:
-            return (cpu_state.flags_res < cpu_state.flags_op1) || (cpu_state.flags_res == cpu_state.flags_op1 && cpu_state.flags_op2 == 0xffff);
-        case FLAGS_ADC32:
-            return (cpu_state.flags_res < cpu_state.flags_op1) || (cpu_state.flags_res == cpu_state.flags_op1 && cpu_state.flags_op2 == 0xffffffff);
-#endif
-
-        case FLAGS_SUB8:
-        case FLAGS_SUB16:
-        case FLAGS_SUB32:
-            return (cpu_state.flags_op1 < cpu_state.flags_op2);
-
-#ifdef USE_NEW_DYNAREC
-        case FLAGS_SBC8:
-        case FLAGS_SBC16:
-        case FLAGS_SBC32:
-            return (cpu_state.flags_op1 < cpu_state.flags_op2) || (cpu_state.flags_op1 == cpu_state.flags_op2 && cpu_state.flags_res != 0);
-#endif
-
-        case FLAGS_SHL8:
-            return ((cpu_state.flags_op1 << (cpu_state.flags_op2 - 1)) & 0x80) ? 1 : 0;
-        case FLAGS_SHL16:
-            return ((cpu_state.flags_op1 << (cpu_state.flags_op2 - 1)) & 0x8000) ? 1 : 0;
-        case FLAGS_SHL32:
-            return ((cpu_state.flags_op1 << (cpu_state.flags_op2 - 1)) & 0x80000000) ? 1 : 0;
-
-        case FLAGS_SHR8:
-        case FLAGS_SHR16:
-        case FLAGS_SHR32:
-#ifdef USE_NEW_DYNAREC
-        case FLAGS_SHRD16:
-        case FLAGS_SHRD32:
-#endif
-            return (cpu_state.flags_op1 >> (cpu_state.flags_op2 - 1)) & 1;
-
-        case FLAGS_SAR8:
-            return ((int8_t) cpu_state.flags_op1 >> (cpu_state.flags_op2 - 1)) & 1;
-        case FLAGS_SAR16:
-            return ((int16_t) cpu_state.flags_op1 >> (cpu_state.flags_op2 - 1)) & 1;
-        case FLAGS_SAR32:
-            return ((int32_t) cpu_state.flags_op1 >> (cpu_state.flags_op2 - 1)) & 1;
-
-        case FLAGS_ZN8:
-        case FLAGS_ZN16:
-        case FLAGS_ZN32:
-            return 0;
-
-#ifdef USE_NEW_DYNAREC
-        case FLAGS_ROL8:
-        case FLAGS_ROL16:
-        case FLAGS_ROL32:
-            return cpu_state.flags_res & 1;
-
-        case FLAGS_ROR8:
-            return (cpu_state.flags_res & 0x80) ? 1 : 0;
-        case FLAGS_ROR16:
-            return (cpu_state.flags_res & 0x8000) ? 1 : 0;
-        case FLAGS_ROR32:
-            return (cpu_state.flags_res & 0x80000000) ? 1 : 0;
-
-        case FLAGS_IMUL16: {
-            int32_t templ = (int32_t) (int16_t) (uint16_t) cpu_state.flags_op1 * (int32_t) (int16_t) (uint16_t) cpu_state.flags_op2;
-            return ((templ >> 15) != 0 && (templ >> 15) != -1);
-        }
-        case FLAGS_IMUL32: {
-            int64_t temp64 = (int64_t) (int32_t) cpu_state.flags_op1 * (int64_t) (int32_t) cpu_state.flags_op2;
-            return ((temp64 >> 31) != 0 && (temp64 >> 31) != -1);
-        }
-#endif
-
-        case FLAGS_DEC8:
-        case FLAGS_DEC16:
-        case FLAGS_DEC32:
-        case FLAGS_INC8:
-        case FLAGS_INC16:
-        case FLAGS_INC32:
-        case FLAGS_UNKNOWN:
-            return cpu_state.flags & C_FLAG;
-
-#ifndef USE_NEW_DYNAREC
-        default:
-            return 0;
-#endif
-    }
-#ifdef USE_NEW_DYNAREC
-    return 0;
-#endif
+    return flags_cf_eval(cpu_state.flags_op, cpu_state.flags_res, cpu_state.flags_op1, cpu_state.flags_op2, cpu_state.flags);
 }
 
 static __inline void
 flags_rebuild(void)
 {
-    if (cpu_state.flags_op != FLAGS_UNKNOWN) {
-        uint16_t tempf = 0;
-        if (CF_SET())
+    uint32_t f_op = cpu_state.flags_op;
+    if (f_op != FLAGS_UNKNOWN) {
+        uint32_t f_res   = cpu_state.flags_res;
+        uint32_t f_op1   = cpu_state.flags_op1;
+        uint32_t f_op2   = cpu_state.flags_op2;
+        uint16_t f_flags = cpu_state.flags;
+        uint16_t tempf   = 0;
+        if (flags_cf_eval(f_op, f_res, f_op1, f_op2, f_flags))
             tempf |= C_FLAG;
-        if (PF_SET())
+        if (flags_pf_eval(f_op, f_res, f_flags))
             tempf |= P_FLAG;
-        if (AF_SET())
+        if (flags_af_eval(f_op, f_res, f_op1, f_op2, f_flags))
             tempf |= A_FLAG;
-        if (ZF_SET())
+        if (flags_zf_eval(f_op, f_res, f_flags))
             tempf |= Z_FLAG;
-        if (NF_SET())
+        if (flags_nf_eval(f_op, f_res, f_flags))
             tempf |= N_FLAG;
-        if (VF_SET())
+        if (flags_vf_eval(f_op, f_res, f_op1, f_op2, f_flags))
             tempf |= V_FLAG;
-        cpu_state.flags    = (cpu_state.flags & ~0x8d5) | tempf;
+        cpu_state.flags    = (f_flags & ~0x8d5) | tempf;
         cpu_state.flags_op = FLAGS_UNKNOWN;
     }
 }
@@ -579,17 +622,22 @@ flags_rebuild(void)
 static __inline void
 flags_rebuild_zpna(void)
 {
-    if (cpu_state.flags_op != FLAGS_UNKNOWN) {
-        uint16_t tempf = 0;
-        if (PF_SET())
+    uint32_t f_op = cpu_state.flags_op;
+    if (f_op != FLAGS_UNKNOWN) {
+        uint32_t f_res   = cpu_state.flags_res;
+        uint32_t f_op1   = cpu_state.flags_op1;
+        uint32_t f_op2   = cpu_state.flags_op2;
+        uint16_t f_flags = cpu_state.flags;
+        uint16_t tempf   = 0;
+        if (flags_pf_eval(f_op, f_res, f_flags))
             tempf |= P_FLAG;
-        if (AF_SET())
+        if (flags_af_eval(f_op, f_res, f_op1, f_op2, f_flags))
             tempf |= A_FLAG;
-        if (ZF_SET())
+        if (flags_zf_eval(f_op, f_res, f_flags))
             tempf |= Z_FLAG;
-        if (NF_SET())
+        if (flags_nf_eval(f_op, f_res, f_flags))
             tempf |= N_FLAG;
-        cpu_state.flags    = (cpu_state.flags & ~0xd4) | tempf;
+        cpu_state.flags    = (f_flags & ~0xd4) | tempf;
         cpu_state.flags_op = FLAGS_UNKNOWN;
     }
 }

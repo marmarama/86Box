@@ -1011,13 +1011,13 @@ emit_exit_event_checks(codeblock_t *block, uint8_t **out_jle, uint8_t **out_jne,
     host_x86_CMP32_BASE_OFFSET_IMM(block, REG_RBP, exit_disp, 0);
     *out_jne = host_x86_JNZ_short(block);
 
-    /* 3. Branch-compact hardware IRQ check: pic_int_pending is 0 or 1, so (pending << 1)
-       matches bit 1 (0x02) of cpu_state.flags's upper byte (I_FLAG == 0x200). */
+    /* 3. Branch-compact hardware IRQ check: pic_int_pending is 0 or 1, so (pending << 9)
+       matches I_FLAG (0x200) at full 16-bit width against cpu_state.flags (matching its stores). */
     int int_pending_disp = (int) offsetof(cpu_state_t, pic_int_pending) - 128;
-    int flags_hi_disp    = (int) offsetof(cpu_state_t, flags) + 1 - 128;
+    int flags_disp       = (int) offsetof(cpu_state_t, flags) - 128;
     host_x86_MOVZX_REG_BASE_OFFSET_32_8(block, REG_EAX, REG_RBP, int_pending_disp);
-    host_x86_ADD32_REG_REG(block, REG_EAX, REG_EAX);
-    host_x86_TEST8_BASE_OFFSET_REG(block, REG_RBP, flags_hi_disp, REG_EAX);
+    host_x86_SHL32_IMM(block, REG_EAX, 9);
+    host_x86_TEST16_BASE_OFFSET_REG(block, REG_RBP, flags_disp, REG_EAX);
     *out_jnz_irq = host_x86_JNZ_short(block);
 }
 

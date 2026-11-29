@@ -589,10 +589,11 @@ exec386_dynarec_int(void)
     }
 
     while (!cpu_block_end) {
+        uint32_t cur_op32 = use32;
         oldcs  = CS;
         oldcpl = CPL;
         cpu_state.oldpc = cpu_state.pc;
-        cpu_state.op32  = use32;
+        cpu_state.op32  = cur_op32;
 
         cpu_state.ea_seg = &cpu_state.seg_ds;
         cpu_state.ssegs  = 0;
@@ -645,7 +646,7 @@ exec386_dynarec_int(void)
 #    ifdef USE_DEBUG_REGS_486
             cpu_state.eflags &= ~(RF_FLAG);
 #    endif
-            x86_opcodes[(opcode | cpu_state.op32) & 0x3ff](fetchdat);
+            x86_opcodes[(opcode | cur_op32) & 0x3ff](fetchdat);
         }
 
         if (cpu_flush_pending == 1)

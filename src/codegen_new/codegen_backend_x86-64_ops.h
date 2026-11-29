@@ -214,6 +214,7 @@ void host_x86_BT64_REG_REG(codeblock_t *block, int base_reg, int bit_reg);
 void host_x86_TEST32_REG_IMM(codeblock_t *block, int dst_reg, uint32_t imm_data);
 void host_x86_TEST16_BASE_OFFSET_IMM(codeblock_t *block, int base_reg, int offset, uint16_t imm_data);
 void host_x86_TEST8_BASE_OFFSET_REG(codeblock_t *block, int base_reg, int offset, int src_reg);
+void host_x86_TEST16_BASE_OFFSET_REG(codeblock_t *block, int base_reg, int offset, int src_reg);
 void host_x86_TEST64_BASE_OFFSET_REG(codeblock_t *block, int base_reg, int offset, int src_reg);
 
 void host_x86_XOR8_REG_IMM(codeblock_t *block, int dst_reg, uint8_t imm_data);

@@ -1171,6 +1171,13 @@ host_x86_CMP32_BASE_OFFSET_REG(codeblock_t *block, int base_reg, int offset, int
     emit_base_offset_op(block, 0, 0x39, src_reg, base_reg, offset);
 }
 void
+host_x86_TEST16_BASE_OFFSET_REG(codeblock_t *block, int base_reg, int offset, int src_reg)
+{
+    codegen_alloc_bytes(block, 10);
+    codegen_addbyte(block, 0x66);
+    emit_base_offset_op(block, 0, 0x85, src_reg, base_reg, offset);
+}
+void
 host_x86_TEST8_BASE_OFFSET_REG(codeblock_t *block, int base_reg, int offset, int src_reg)
 {
     if (src_reg >= 4 && !(src_reg & 8) && !(base_reg & 8)) {
