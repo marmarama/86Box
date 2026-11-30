@@ -25,6 +25,9 @@ typedef struct port_6x_t {
 } port_6x_t;
 #endif
 
+extern int     port_61_cycles_sub;
+extern uint8_t port_61_simple_registered;
+
 extern const device_t port_6x_device;
 extern const device_t port_6x_xi8088_device;
 extern const device_t port_6x_ps2_device;

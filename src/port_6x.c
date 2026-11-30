@@ -47,6 +47,8 @@
 #define PORT_6X_SWA      8
 
 static int cycles_sub = 0;
+int        port_61_cycles_sub        = 0;
+uint8_t    port_61_simple_registered = 0;
 
 static void
 port_6x_write(uint16_t port, uint8_t val, void *priv)
@@ -171,6 +173,9 @@ port_6x_close(void *priv)
 {
     port_6x_t *dev = (port_6x_t *) priv;
 
+    port_61_simple_registered = 0;
+    port_61_fast_active       = 0;
+
     timer_disable(&dev->refresh_timer);
 
     free(dev);
@@ -181,9 +186,12 @@ port_6x_init(const device_t *info)
 {
     port_6x_t *dev = (port_6x_t *) calloc(1, sizeof(port_6x_t));
 
-    dev->flags = info->local & 0xff;
+    dev->flags         = info->local & 0xff;
+    cycles_sub         = is486 ? ISA_CYCLES(8) : 0;
+    port_61_cycles_sub = cycles_sub;
 
     if (dev->flags & (PORT_6X_TURBO | PORT_6X_EXT_REF)) {
+        port_61_simple_registered = 0;
         io_sethandler(0x0061, 1, port_61_read, NULL, NULL, port_6x_write, NULL, NULL, dev);
 
         if (dev->flags & PORT_6X_EXT_REF)
@@ -192,6 +200,7 @@ port_6x_init(const device_t *info)
         if (dev->flags & PORT_6X_MIRROR)
             io_sethandler(0x0063, 1, port_61_read, NULL, NULL, port_6x_write, NULL, NULL, dev);
     } else {
+        port_61_simple_registered = 1;
         io_sethandler(0x0061, 1, port_61_read_simple, NULL, NULL, port_6x_write, NULL, NULL, dev);
 
         if (dev->flags & PORT_6X_MIRROR)
@@ -200,8 +209,6 @@ port_6x_init(const device_t *info)
 
     if (dev->flags & PORT_6X_SWA)
         io_sethandler(0x0062, 1, port_62_read, NULL, NULL, NULL, NULL, NULL, dev);
-
-    cycles_sub = is486 ? ISA_CYCLES(8) : 0;
 
     return dev;
 }

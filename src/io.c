@@ -31,7 +31,11 @@
 #include "x86.h"
 #include <86box/m_amstrad.h>
 #include <86box/pci.h>
+#include <86box/port_6x.h>
 #include <86box/sio.h>
+#ifdef USE_DYNAREC
+#    include "codegen_public.h"
+#endif
 
 #define NPORTS 65536 /* PC/AT supports 64K ports */
 
@@ -57,9 +61,66 @@ typedef struct io_trap_s {
     void     *priv;
 } io_trap_t;
 
-uint8_t initialized = 0;
-io_t   *io[NPORTS];
-io_t   *io_last[NPORTS];
+uint8_t              initialized = 0;
+io_t                *io[NPORTS];
+io_t                *io_last[NPORTS];
+io_fast_inb_entry_t  io_fast_inb[IO_FAST_PORTS];
+io_fast_outb_entry_t io_fast_outb[IO_FAST_PORTS];
+uint8_t              port_61_fast_active = 0;
+
+static void
+io_refresh_fast_port(uint16_t port)
+{
+    if (port >= IO_FAST_PORTS)
+        return;
+
+#if !defined(ENABLE_IO_LOG) && !defined(USE_DEBUG_REGS_486)
+    io_t *p        = io[port];
+    int   eligible = !(amstrad_latch & 0x80000000) &&
+                     ((port & 0xfff8) != 0x0200) &&
+                     (port != 0x60) && (port != 0x64) && (port != 0x92);
+    int single     = eligible && p && !p->next;
+
+    if (single && p->inb &&
+        (machines[machine].init != machine_xt_ibm5550_init) &&
+        (machines[machine].init != machine_xt_ibm5535_init)) {
+        io_fast_inb[port].fn   = p->inb;
+        io_fast_inb[port].priv = p->priv;
+    } else {
+        io_fast_inb[port].fn   = NULL;
+        io_fast_inb[port].priv = NULL;
+    }
+
+    if (single && p->outb &&
+        (port != 0x84) && (port != 0xeb) && (port != 0xed)) {
+        io_fast_outb[port].fn   = p->outb;
+        io_fast_outb[port].priv = p->priv;
+    } else {
+        io_fast_outb[port].fn   = NULL;
+        io_fast_outb[port].priv = NULL;
+    }
+
+    if (port == 0x0061) {
+        uint8_t new_active = (port_61_simple_registered && (io_fast_inb[0x0061].fn != NULL)) ? 1 : 0;
+        if (port_61_fast_active && !new_active) {
+            port_61_fast_active = 0;
+#    ifdef USE_DYNAREC
+            if (cpu_use_dynarec)
+                codegen_flush();
+#    endif
+        } else {
+            port_61_fast_active = new_active;
+        }
+    }
+#else
+    io_fast_inb[port].fn   = NULL;
+    io_fast_inb[port].priv = NULL;
+    io_fast_outb[port].fn   = NULL;
+    io_fast_outb[port].priv = NULL;
+    if (port == 0x0061)
+        port_61_fast_active = 0;
+#endif
+}
 
 #ifdef ENABLE_IO_LOG
 uint8_t io_do_log = ENABLE_IO_LOG;
@@ -107,6 +168,11 @@ io_init(void)
         /* io[c] should be NULL. */
         io[c] = io_last[c] = NULL;
     }
+
+    memset(io_fast_inb, 0, sizeof(io_fast_inb));
+    memset(io_fast_outb, 0, sizeof(io_fast_outb));
+    port_61_fast_active       = 0;
+    port_61_simple_registered = 0;
 }
 
 void
@@ -147,6 +213,9 @@ io_sethandler_common(uint16_t base, uint16_t size,
         io_last[base + c] = q;
 
         q = NULL;
+
+        if ((base + c) < IO_FAST_PORTS)
+            io_refresh_fast_port((uint16_t) (base + c));
     }
 }
 
@@ -180,6 +249,8 @@ io_removehandler_common(uint16_t base, uint16_t size,
                     io_last[base + c] = p->prev;
                 free(p);
                 p = NULL;
+                if ((base + c) < IO_FAST_PORTS)
+                    io_refresh_fast_port((uint16_t) (base + c));
                 break;
             }
             p = q;

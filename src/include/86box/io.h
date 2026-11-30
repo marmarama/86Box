@@ -113,4 +113,20 @@ extern void *io_trap_add(void (*func)(uint16_t size, uint16_t port, uint8_t writ
 extern void  io_trap_remap(void *handle, uint8_t enable, uint16_t port, uint16_t size);
 extern void  io_trap_remove(void *handle);
 
+#define IO_FAST_PORTS 0x400
+
+typedef struct io_fast_inb_entry {
+    uint8_t (*fn)(uint16_t port, void *priv);
+    void *priv;
+} io_fast_inb_entry_t;
+
+typedef struct io_fast_outb_entry {
+    void (*fn)(uint16_t port, uint8_t val, void *priv);
+    void *priv;
+} io_fast_outb_entry_t;
+
+extern io_fast_inb_entry_t  io_fast_inb[IO_FAST_PORTS];
+extern io_fast_outb_entry_t io_fast_outb[IO_FAST_PORTS];
+extern uint8_t              port_61_fast_active;
+
 #endif /*EMU_IO_H*/

@@ -17,7 +17,10 @@
 #ifndef CODEGEN_OPS_JIT_WRAPPERS_H
 #define CODEGEN_OPS_JIT_WRAPPERS_H
 
+#include <86box/device.h>
 #include <86box/io.h>
+#include <86box/port_6x.h>
+#include <86box/ppi.h>
 #include "386_common.h"
 #include "codegen_dump.h"
 
@@ -795,6 +798,51 @@ jit_smsw32(void)
     }
 }
 
+static inline uint8_t
+io_inb_fast(uint16_t port)
+{
+    if (__builtin_expect(port < IO_FAST_PORTS, 1)) {
+        io_fast_inb_entry_t e = io_fast_inb[port];
+        if (__builtin_expect(e.fn != NULL, 1)) {
+            io_port = port;
+            return e.fn(port, e.priv);
+        }
+    }
+    return inb(port);
+}
+
+static inline void
+io_outb_fast(uint16_t port, uint8_t val)
+{
+    if (__builtin_expect(port < IO_FAST_PORTS, 1)) {
+        io_fast_outb_entry_t e = io_fast_outb[port];
+        if (__builtin_expect(e.fn != NULL, 1)) {
+            io_port = port;
+            io_val  = val;
+            e.fn(port, val, e.priv);
+            return;
+        }
+    }
+    outb(port, val);
+}
+
+static JIT_WRAPPER uint32_t
+jit_inb_port61(void)
+{
+    check_io_perm(0x0061, 1);
+    if (cpu_state.abrt)
+        return 1;
+    io_port     = 0x0061;
+    uint8_t ret = ppi.pb & 0x1f;
+    cycles -= port_61_cycles_sub;
+    if (ppispeakon)
+        ret |= 0x20;
+    AL = ret;
+    if (cpu_state.exit_request || (nmi && nmi_enable && nmi_mask))
+        return 1;
+    return 0;
+}
+
 static JIT_WRAPPER uint32_t
 jit_inb(uint32_t port)
 {
@@ -805,7 +853,7 @@ jit_inb(uint32_t port)
             codegen_profile_record_helper_tsc(host_rdtsc() - t0);
             return 1;
         }
-        AL = inb((uint16_t) port);
+        AL = io_inb_fast((uint16_t) port);
         codegen_profile_record_helper_tsc(host_rdtsc() - t0);
         if (cpu_state.exit_request || (nmi && nmi_enable && nmi_mask))
             return 1;
@@ -814,7 +862,7 @@ jit_inb(uint32_t port)
         check_io_perm(port, 1);
         if (cpu_state.abrt)
             return 1;
-        AL = inb((uint16_t) port);
+        AL = io_inb_fast((uint16_t) port);
         if (cpu_state.exit_request || (nmi && nmi_enable && nmi_mask))
             return 1;
         return 0;
@@ -892,7 +940,7 @@ jit_outb(uint32_t port)
         check_io_perm(port, 1);
         if (cpu_state.abrt)
             return 1;
-        outb((uint16_t) port, AL);
+        io_outb_fast((uint16_t) port, AL);
         if (x86_was_reset || cpu_state.exit_request || (nmi && nmi_enable && nmi_mask))
             return 1;
         return 0;

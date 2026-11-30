@@ -126,7 +126,11 @@ pitf_read_timer(ctrf_t *ctr)
     if (ctr->using_timer && !(ctr->m == 3 && !ctr->gate) && timer_is_enabled(&ctr->timer)) {
         if (ctr->pit_const == 0)
             return 0x10000;
-        int read = (int) ((timer_get_remaining_u64(&ctr->timer)) / ctr->pit_const);
+        /* Avoid 128-bit __udivti3 call when remaining ticks fit in 64 bits. */
+        uint128_t rem  = timer_get_remaining_u64(&ctr->timer);
+        int       read = (rem <= UINT64_MAX)
+                             ? (int) ((uint64_t) rem / ctr->pit_const)
+                             : (int) (rem / ctr->pit_const);
         if (ctr->m == 2)
             read++;
         if (read < 0)
@@ -564,23 +568,17 @@ pitf_read(uint16_t addr, void *priv)
 
     cycles -= ISA_CYCLES(8);
 
-    switch (addr & 3) {
-        case 3: /* Control. */
-            /* This is 8254-only, 8253 returns 0x00. */
-            ret = (dev->flags & PIT_8254) ? dev->ctrl : 0x00;
-            break;
+    if (t == 3) {
+        /* Control: 8254-only, 8253 returns 0x00. */
+        ret = (dev->flags & PIT_8254) ? dev->ctrl : 0x00;
+    } else {
+        /* The actual timers. */
+        ctr = &dev->counters[t];
 
-        case 0:
-        case 1:
-        case 2: /* The actual timers. */
-            ctr = &dev->counters[t];
-
-            if (ctr->do_read_status) {
-                ctr->do_read_status = 0;
-                ret                 = ctr->read_status;
-                break;
-            }
-
+        if (ctr->do_read_status) {
+            ctr->do_read_status = 0;
+            ret                 = ctr->read_status;
+        } else {
             if (ctr->rereadlatch && !ctr->latched) {
                 ctr->rereadlatch = 0;
                 ctr->rl          = pitf_read_timer(ctr);
@@ -613,10 +611,7 @@ pitf_read(uint16_t addr, void *priv)
                 default:
                     break;
             }
-            break;
-
-        default:
-            break;
+        }
     }
 
     pit_fast_log("[%04X:%08X] pit_read(%04X, %08X) = %02X\n", CS, cpu_state.pc, addr, priv, ret);

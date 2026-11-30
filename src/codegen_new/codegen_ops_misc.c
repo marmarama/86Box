@@ -1575,6 +1575,36 @@ ropIN(codeblock_t *block, ir_data_t *ir, uint8_t opcode, UNUSED(uint32_t fetchda
     int is_word = opcode & 1;    /* 0xE4/0xEC: AL; 0xE5/0xED: AX/EAX */
     uint32_t next_pc;
 
+    if (is_imm && !is_word) {
+        uint8_t port = fastreadb(cs + op_pc);
+        if ((port == 0x61) && port_61_fast_active && !codegen_profile_active) {
+            codegen_mark_code_present(block, cs + op_pc, 1);
+            next_pc = op_pc + 1;
+
+            if (!(cpu_cur_status & CPU_STATUS_PMODE)) {
+                /* Real mode: IOPL/IOPB are never checked and simple port 0x61 read has no IRQ/NMI side effects. */
+                uop_MOVZX_REG_PTR_8(ir, IREG_temp0, &ppi.pb);
+                uop_AND_IMM(ir, IREG_temp0, IREG_temp0, 0x1f);
+                uop_MOV_REG_PTR(ir, IREG_temp2, &ppispeakon);
+                uop_OR_IMM(ir, IREG_temp1, IREG_temp0, 0x20);
+                uop_CMOV(ir, IREG_temp0, IREG_temp0, IREG_temp1, IREG_temp2);
+                uop_MOV(ir, IREG_AL, IREG_temp0_B);
+                uop_MOV_REG_PTR(ir, IREG_temp1, &port_61_cycles_sub);
+                uop_SUB(ir, IREG_cycles, IREG_cycles, IREG_temp1);
+                return next_pc;
+            }
+
+            codegen_accumulate_flush(ir);
+            uop_MOV_IMM(ir, IREG_oldpc, cpu_state.oldpc);
+            uop_MOV_IMM(ir, IREG_pc, next_pc);
+            uop_CALL_FUNC_RESULT(ir, IREG_temp0, (void *) jit_inb_port61);
+            uop_CMP_IMM_JZ(ir, IREG_temp0, 1, codegen_exit_rout);
+
+            codegen_flags_changed = 0;
+            return next_pc;
+        }
+    }
+
     codegen_accumulate_flush(ir);
 
     if (is_imm) {
