@@ -549,9 +549,14 @@ codegen_link_allowed(const codeblock_t *src_block, const codeblock_t *dst_block)
     if (!codegen_static_top_link_ready(src_block, dst_block))
         return 0;
 
-    /* A block spanning two pages requires physical address translation and dirty
-       checks on its second page in exec386_dynarec_dyn. Disallow direct links. */
-    if (dst_block->page_mask2 != 0)
+    /* A block spanning two 4KB pages requires physical address translation and
+       dirty checks on its second page in exec386_dynarec_dyn. Allow direct links
+       for same-4KB-page CODEBLOCK_BYTE_MASK blocks whose second 64B line shares
+       the same physical page and SMC dirty tracking. */
+    if ((dst_block->page_mask2 != 0) &&
+        (!(dst_block->flags & CODEBLOCK_BYTE_MASK) || !dst_block->dirty_mask2 ||
+         (dst_block->phys_2 == (uint32_t) -1) ||
+         ((dst_block->phys ^ dst_block->phys_2) & ~0xfffu)))
         return 0;
 
     return 1;
