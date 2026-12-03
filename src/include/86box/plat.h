@@ -181,6 +181,7 @@ extern uint64_t plat_timer_read(void);
 extern uint64_t plat_get_time_ns(void);
 extern uint32_t plat_get_ticks(void);
 extern void     plat_delay_ms(uint32_t count);
+extern void     plat_delay_us(uint32_t count);
 extern void     plat_pacer_reset(void);
 extern void     plat_pacer_advance(uint32_t extra_frames);
 extern void     plat_pause(int p);

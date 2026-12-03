@@ -88,7 +88,7 @@ lock_pointer_to(wl_surface *surface, wl_pointer *pointer)
 void
 rel_mouse_event(void *data, zwp_relative_pointer_v1 *zwp_relative_pointer_v1, uint32_t tstmp, uint32_t tstmpl, wl_fixed_t dx, wl_fixed_t dy, wl_fixed_t dx_real, wl_fixed_t dy_real)
 {
-    mouse_scale(wl_fixed_to_int(dx_real), wl_fixed_to_int(dy_real));
+    mouse_scalef(wl_fixed_to_double(dx_real), wl_fixed_to_double(dy_real));
 }
 
 static struct zwp_relative_pointer_v1_listener rel_listener = {

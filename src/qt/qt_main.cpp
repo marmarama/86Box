@@ -450,26 +450,23 @@ emu_LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam)
 static HHOOK llhook = NULL;
 #endif
 
-static qint64 pacer_old_ns  = 0;
-static qint64 pacer_debt_ns = 0;
+static qint64 pacer_old_ns    = 0;
+static qint64 pacer_debt_ns   = 0;
+static qint64 pacer_credit_ns = 0;
 
 extern "C" void
 plat_pacer_reset(void)
 {
-    pacer_old_ns  = elapsed_timer.nsecsElapsed();
-    pacer_debt_ns = 0;
+    pacer_old_ns    = elapsed_timer.nsecsElapsed();
+    pacer_debt_ns   = 0;
+    pacer_credit_ns = 0;
 }
 
 extern "C" void
 plat_pacer_advance(uint32_t extra_frames)
 {
-    if (extra_frames > 0) {
-        qint64 credit_ns = (qint64) extra_frames * (force_10ms ? 10000000LL : 1000000LL);
-        if (pacer_debt_ns >= credit_ns)
-            pacer_debt_ns -= credit_ns;
-        else
-            pacer_debt_ns = 0;
-    }
+    if (extra_frames > 0)
+        pacer_credit_ns += (qint64) extra_frames * (force_10ms ? 10000000LL : 1000000LL);
 }
 
 void
@@ -531,10 +528,19 @@ main_thread_fn()
                 frames     = 0;
             }
 
-            if (!fast_forward && pacer_debt_ns >= quantum_ns)
-                pacer_debt_ns -= quantum_ns;
-            else
+            const qint64 after_ns    = elapsed_timer.nsecsElapsed();
+            const qint64 consumed_ns = quantum_ns + pacer_credit_ns;
+            pacer_credit_ns          = 0;
+            pacer_debt_ns           += (after_ns - pacer_old_ns);
+            pacer_old_ns             = after_ns;
+
+            if (!fast_forward && (pacer_debt_ns >= consumed_ns)) {
+                pacer_debt_ns -= consumed_ns;
+                if (pacer_debt_ns > max_debt_ns)
+                    pacer_debt_ns = max_debt_ns;
+            } else {
                 pacer_debt_ns = 0;
+            }
         } else {
             /* Just so we dont overload the host OS. */
 
@@ -545,10 +551,16 @@ main_thread_fn()
                 pc_reset_hard_init();
             }
 
-            if (dopause)
+            if (dopause) {
                 ack_pause();
-
-            plat_delay_ms(1);
+                plat_delay_ms(1);
+            } else {
+                const qint64 remaining_ns = quantum_ns - pacer_debt_ns;
+                if (remaining_ns > 150000LL)
+                    plat_delay_us((uint32_t) ((remaining_ns - 60000LL) / 1000LL));
+                else if (remaining_ns > 0)
+                    QThread::yieldCurrentThread();
+            }
         }
     }
 

@@ -405,6 +405,15 @@ plat_delay_ms(uint32_t count)
     SDL_Delay(count);
 }
 
+void
+plat_delay_us(uint32_t count)
+{
+    if (count >= 1000)
+        SDL_Delay(count / 1000);
+    else if (count > 0)
+        usleep(count);
+}
+
 /*
  * Emulator support
  */

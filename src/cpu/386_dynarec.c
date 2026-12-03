@@ -362,23 +362,23 @@ update_tsc(void)
 }
 
 #ifdef USE_NEW_DYNAREC
-static uint64_t jit_pacer_last_ns = 0;
-static int64_t  jit_pacer_debt_ns = 0;
-static uint32_t jit_frames_batch  = 0;
+static uint64_t jit_pacer_last_ns      = 0;
+static int64_t  jit_pacer_debt_ns      = 0;
+static uint32_t jit_frames_batch       = 0;
+static int      jit_consecutive_frames = 0;
 
 static void
 jit_pacer_init(void)
 {
-    jit_pacer_last_ns = plat_get_time_ns();
-    jit_pacer_debt_ns = 0;
-    jit_frames_batch  = 0;
+    jit_pacer_last_ns      = plat_get_time_ns();
+    jit_pacer_debt_ns      = 0;
+    jit_frames_batch       = 0;
+    jit_consecutive_frames = 0;
 }
 
 static int32_t
 codegen_pace_tick_in_jit(void)
 {
-    static int jit_consecutive_frames = 0;
-
     /* If exit or outer event requested, exit to C now so pc_run handles it */
     if (is_quit || !cpu_thread_run || dopause || hard_reset_pending || title_update) {
         jit_consecutive_frames = 0;
@@ -393,25 +393,21 @@ codegen_pace_tick_in_jit(void)
         return 0;
     }
 
-    /* 1. Housekeeping for the completed 1 ms frame */
+    /* 1. Frame housekeeping & contention-gated blitmx handoff before host pacing wait */
     ack_pause();
     rivatimer_update_all();
-    if (!mouse_timed)
-        mouse_process();
-    joystick_process(0);
     framecount++;
     if (++framecountx >= (force_10ms ? 100 : 1000)) {
         framecountx = 0;
         frames      = 0;
     }
 
-    /* 2. Contention-gated blitmx handoff: only pulse endblit/startblit if UI thread is waiting */
     if (blit_has_contention()) {
         endblit();
         startblit();
     }
 
-    /* 3. Real-time host pacing */
+    /* 2. Real-time host pacing with sub-ms OS sleep to avoid >1ms overshoot jitter */
     const uint64_t quantum_ns = force_10ms ? 10000000ULL : 1000000ULL;
     if (!fast_forward) {
         uint64_t now_ns = plat_get_time_ns();
@@ -431,10 +427,11 @@ codegen_pace_tick_in_jit(void)
             int64_t remaining_ns = (int64_t) quantum_ns - jit_pacer_debt_ns;
             /* OS sleep path if ahead by > 100 us or if CPU is halted */
             if (remaining_ns > 100000LL || cpu_is_halted) {
-                uint32_t ms_to_sleep = (uint32_t) (remaining_ns / 1000000ULL);
-                if (ms_to_sleep == 0)
-                    ms_to_sleep = 1;
-                plat_delay_ms(ms_to_sleep);
+                uint32_t sleep_us = cpu_is_halted
+                                        ? (uint32_t) (remaining_ns / 1000ULL)
+                                        : (uint32_t) ((remaining_ns - 60000LL) / 1000ULL);
+                if (sleep_us > 0)
+                    plat_delay_us(sleep_us);
                 now_ns = plat_get_time_ns();
                 jit_pacer_debt_ns += (int64_t) (now_ns - jit_pacer_last_ns);
                 jit_pacer_last_ns = now_ns;
@@ -454,6 +451,11 @@ codegen_pace_tick_in_jit(void)
                 jit_pacer_debt_ns += (int64_t) (now_ns - jit_pacer_last_ns);
                 jit_pacer_last_ns = now_ns;
             }
+
+            if (blit_has_contention()) {
+                endblit();
+                startblit();
+            }
         }
 
         if (jit_pacer_debt_ns >= (int64_t) quantum_ns)
@@ -463,6 +465,11 @@ codegen_pace_tick_in_jit(void)
     } else {
         jit_pacer_debt_ns = 0;
     }
+
+    /* 3. Sample input right before entering the next guest slice so deltas aren't stale across the sleep */
+    if (!mouse_timed)
+        mouse_process();
+    joystick_process(0);
 
     /* 4. Replenish cycles_main and cpu_state._cycles for the next 1 ms slice */
     int32_t new_cycs = (int32_t) (cpu_s->rspeed / (force_10ms ? 100 : 1000));
@@ -499,6 +506,7 @@ codegen_handle_jit_event(void)
         cpu_is_halted || cpu_cache_enabled || cpu_force_interpreter || cpu_override_dynarec ||
         trap || (!CACHE_ON()) || is_quit || dopause || !cpu_thread_run) {
         codegen_stats.jit_event_exited++;
+        jit_consecutive_frames = 0;
         if (codegen_profile_active) {
             uint64_t elapsed = host_rdtsc() - t_event_start;
             codegen_host_profile.tsc_c_timers_devices += elapsed;

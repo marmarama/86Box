@@ -81,6 +81,17 @@ plat_delay_ms(uint32_t count)
 }
 
 void
+plat_delay_us(uint32_t count)
+{
+#ifdef Q_OS_WINDOWS
+    if (count >= 1000)
+        Sleep(count / 1000);
+#else
+    QThread::usleep(count);
+#endif
+}
+
+void
 ui_emu_status(int speed_percent)
 {
     extern int osd_percentage;
