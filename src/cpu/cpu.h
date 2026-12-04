@@ -462,6 +462,10 @@ typedef struct {
     void    *jit_codeblock;
     void    *jit_codeblock_hash;
     uint8_t *jit_ram;
+
+    /* Exact TSC at the moment cpu_state._cycles would reach 0 (tsc + _cycles),
+       maintained during JIT slices for lockless inline RDTSC and timer trimming. */
+    uint64_t tsc_sync_base;
 #endif
 } cpu_state_t;
 

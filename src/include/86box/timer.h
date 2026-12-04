@@ -52,7 +52,8 @@ extern "C" {
 
 /*Timestamp of nearest enabled timer. CPU emulation must call timer_process()
   when TSC matches or exceeds this.*/
-extern uint64_t timer_target;
+extern uint64_t    timer_target;
+extern pc_timer_t *timer_head;
 
 /*Enable timer, without updating timestamp*/
 extern void timer_enable(pc_timer_t *timer);
@@ -72,6 +73,13 @@ extern void timer_add(pc_timer_t *timer, void (*callback)(void *priv), void *pri
 
 /*1us in 32:32 format*/
 extern uint64_t TIMER_USEC;
+#ifdef USE_NEW_DYNAREC
+extern int      dyn_in_jit_slice;
+extern int32_t  dyn_cyc_period;
+extern uint64_t codegen_jit_get_tsc(void);
+extern void     codegen_trim_slice_to_timer(void);
+extern void     codegen_jit_reset_tsc_base(void);
+#endif
 
 /*True if timer a expires before timer b*/
 #define TIMER_LESS_THAN(a, b) ((int64_t) ((a)->ts_integer - (b)->ts_integer) <= 0)
@@ -103,6 +111,16 @@ timer_advance_u64(pc_timer_t *timer, uint64_t delay)
     timer_enable(timer);
 }
 
+static __inline uint64_t
+timer_current_tsc(void)
+{
+#ifdef USE_NEW_DYNAREC
+    if (dyn_in_jit_slice)
+        return codegen_jit_get_tsc();
+#endif
+    return (uint64_t) tsc;
+}
+
 /*Set a timer to the given delay, specified in 32:32 format. This should be used
   when starting a timer*/
 static __inline void
@@ -115,7 +133,7 @@ timer_set_delay_u64(pc_timer_t *timer, uint64_t delay)
         int_delay |= 0xffffffff00000000ULL;
 
     timer->ts_frac = frac_delay;
-    timer->ts_integer = int_delay + (uint64_t)tsc;
+    timer->ts_integer = int_delay + timer_current_tsc();
 
     timer_enable(timer);
 }
@@ -147,7 +165,7 @@ static __inline uint64_t
 timer_get_remaining_us(pc_timer_t *timer)
 {
     if (timer->flags & TIMER_ENABLED) {
-        int128_t remaining = (((uint128_t)timer->ts_integer << 32) | timer->ts_frac) - ((uint128_t)tsc << 32);
+        int128_t remaining = (((uint128_t)timer->ts_integer << 32) | timer->ts_frac) - ((uint128_t)timer_current_tsc() << 32);
 
         if (remaining < 0)
             return 0;
@@ -163,7 +181,7 @@ static __inline uint128_t
 timer_get_remaining_u64(pc_timer_t *timer)
 {
     if (timer->flags & TIMER_ENABLED) {
-        int128_t remaining = (((uint128_t)timer->ts_integer << 32) | timer->ts_frac) - ((uint128_t)tsc << 32);
+        int128_t remaining = (((uint128_t)timer->ts_integer << 32) | timer->ts_frac) - ((uint128_t)timer_current_tsc() << 32);
 
         if (remaining < 0)
             return 0;

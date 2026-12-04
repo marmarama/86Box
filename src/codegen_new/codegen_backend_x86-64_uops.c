@@ -3564,11 +3564,36 @@ codegen_CMOV(codeblock_t *block, uop_t *uop)
     return 0;
 }
 
+static int
+codegen_RDTSC(codeblock_t *block, uop_t *uop)
+{
+    int dest_reg      = HOST_REG_GET(uop->dest_reg_a_real);
+    int tsc_base_disp = (int) offsetof(cpu_state_t, tsc_sync_base) - 128;
+
+#    ifdef RECOMPILER_DEBUG
+    int dest_size = IREG_GET_SIZE(uop->dest_reg_a_real);
+    if (!REG_IS_L(dest_size))
+        fatal("RDTSC %02x\n", uop->dest_reg_a_real);
+#    endif
+    if (uop->imm_data == 0) {
+        host_x86_MOV32_REG_BASE_OFFSET(block, dest_reg, REG_RBP, tsc_base_disp);
+        host_x86_SUB32_REG_REG(block, dest_reg, REG_R14);
+    } else {
+        host_x86_MOV64_REG_BASE_OFFSET(block, dest_reg, REG_RBP, tsc_base_disp);
+        host_x86_MOVSXD_REG64_REG32(block, REG_RCX, REG_R14);
+        host_x86_SUB64_REG_REG(block, dest_reg, REG_RCX);
+        host_x86_SHR64_IMM(block, dest_reg, 32);
+    }
+
+    return 0;
+}
+
 const uOpFn uop_handlers[UOP_MAX] = {
     [UOP_CALL_FUNC & UOP_MASK] = codegen_CALL_FUNC,
     [UOP_REBUILD_C & UOP_MASK] = codegen_REBUILD_C,
     [UOP_CMOV & UOP_MASK]      = codegen_CMOV,
     [UOP_SETCC & UOP_MASK]     = codegen_SETCC,
+    [UOP_RDTSC & UOP_MASK]     = codegen_RDTSC,
     [UOP_CALL_FUNC_RESULT &
         UOP_MASK]
     = codegen_CALL_FUNC_RESULT,

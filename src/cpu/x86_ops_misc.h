@@ -723,7 +723,7 @@ opHLT(UNUSED(uint32_t fetchdat))
         }
 #endif
         if (cycles > 0) {
-            int64_t cycles_to_timer = (int64_t) (timer_target - tsc);
+            int64_t cycles_to_timer = (int64_t) (timer_target - timer_current_tsc());
 
             if (cycles_to_timer > 0) {
                 cycles_to_burn = (cycles_to_timer < (int64_t) cycles)

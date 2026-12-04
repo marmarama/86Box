@@ -293,10 +293,79 @@ int32_t         cycles_main = 0;
 static int32_t  cycles_old  = 0;
 static uint64_t tsc_old     = 0;
 #    ifdef USE_NEW_DYNAREC
+int             dyn_in_jit_slice = 0;
+int32_t         dyn_cyc_period   = 0;
 static int32_t  dyn_cycles_start = 0;
-static int32_t  dyn_cyc_period   = 0;
 static int32_t  dyn_oldcyc       = 0;
 static uint64_t dyn_oldtsc       = 0;
+
+uint64_t
+codegen_jit_get_tsc(void)
+{
+    uint64_t cur_tsc = cpu_state.tsc_sync_base - (int64_t) cpu_state._cycles;
+    if ((int64_t) (cur_tsc - (uint64_t) tsc) > 0)
+        tsc = cur_tsc;
+    return (uint64_t) tsc;
+}
+
+void
+codegen_jit_reset_tsc_base(void)
+{
+    tsc_old                 = tsc;
+    dyn_oldtsc              = tsc;
+    cycles_old              = cpu_state._cycles;
+    dyn_oldcyc              = cpu_state._cycles;
+    cpu_state.tsc_sync_base = (uint64_t) tsc + (int64_t) cpu_state._cycles;
+}
+
+void
+codegen_trim_slice_to_timer(void)
+{
+    if (!timer_head || cpu_state._cycles <= dyn_cyc_period)
+        return;
+
+    uint64_t cur_tsc    = codegen_jit_get_tsc();
+    int64_t  to_timer   = (int64_t) (timer_target - cur_tsc);
+    int32_t  target_rem = (to_timer > (int64_t) dyn_cyc_period)
+                              ? ((to_timer < (int64_t) cpu_state._cycles) ? (int32_t) to_timer : cpu_state._cycles)
+                              : dyn_cyc_period;
+    if (target_rem < cpu_state._cycles) {
+        int32_t trim = cpu_state._cycles - target_rem;
+        cpu_state._cycles       -= trim;
+        dyn_cycles_start        -= trim;
+        cycles_old              -= trim;
+        dyn_oldcyc              -= trim;
+        cpu_state.tsc_sync_base -= (int64_t) trim;
+    }
+}
+
+static __inline int32_t
+codegen_next_event_slice(int32_t max_budget)
+{
+    int32_t slice = max_budget;
+    if (slice <= 0)
+        return 0;
+    if (timer_head) {
+        int64_t to_timer = (int64_t) (timer_target - (uint64_t) tsc);
+        if (to_timer < (int64_t) dyn_cyc_period)
+            to_timer = (int64_t) dyn_cyc_period;
+        if (to_timer < (int64_t) slice)
+            slice = (int32_t) to_timer;
+    }
+    return slice;
+}
+
+static __inline void
+codegen_arm_event_slice(int32_t slice)
+{
+    cpu_state._cycles       = slice;
+    dyn_cycles_start        = slice;
+    cycles_old              = slice;
+    dyn_oldcyc              = slice;
+    tsc_old                 = tsc;
+    dyn_oldtsc              = tsc;
+    cpu_state.tsc_sync_base = (uint64_t) tsc + (int64_t) slice;
+}
 #    endif
 
 #    ifdef USE_ACYCS
@@ -471,14 +540,12 @@ codegen_pace_tick_in_jit(void)
         mouse_process();
     joystick_process(0);
 
-    /* 4. Replenish cycles_main and cpu_state._cycles for the next 1 ms slice */
+    /* 4. Replenish cycles_main and arm next event-driven slice (min of 1ms budget and timer_target) */
     int32_t new_cycs = (int32_t) (cpu_s->rspeed / (force_10ms ? 100 : 1000));
+    dyn_cyc_period = new_cycs / (force_10ms ? 2000 : 200);
     cycles_main += new_cycs;
-    int32_t next_slice = (cycles_main > dyn_cyc_period) ? dyn_cyc_period : cycles_main;
-    cpu_state._cycles += next_slice;
-    dyn_cycles_start   = cpu_state._cycles;
-    cycles_old         = cpu_state._cycles;
-    dyn_oldcyc         = cpu_state._cycles;
+    int32_t next_slice = codegen_next_event_slice(cycles_main);
+    codegen_arm_event_slice(next_slice);
 
     jit_frames_batch++;
     return 1;
@@ -516,7 +583,9 @@ codegen_handle_jit_event(void)
         return 0;
     }
 
-    /* 4. If cycles remaining in current slice, we can stay in JIT */
+    /* 4. Trim remaining slice if timer_process() armed a nearer timer (>5us), and stay in JIT if > 0 */
+    if (cpu_state._cycles > dyn_cyc_period)
+        codegen_trim_slice_to_timer();
     if (cpu_state._cycles > 0) {
         codegen_stats.jit_event_replenished++;
         if (codegen_hang_detect_active)
@@ -533,19 +602,18 @@ codegen_handle_jit_event(void)
     /* 5. Consume the finished slice from cycles_main and synchronize baselines */
     int32_t cycs_executed = dyn_cycles_start - cpu_state._cycles;
     cycles_main -= cycs_executed;
-    dyn_cycles_start = cpu_state._cycles;
-    cycles_old       = cpu_state._cycles;
-    dyn_oldcyc       = cpu_state._cycles;
-    tsc_old          = tsc;
-    dyn_oldtsc       = tsc;
+    cpu_state._cycles       = 0;
+    dyn_cycles_start        = 0;
+    cycles_old              = 0;
+    dyn_oldcyc              = 0;
+    tsc_old                 = tsc;
+    dyn_oldtsc              = tsc;
+    cpu_state.tsc_sync_base = (uint64_t) tsc;
 
-    /* 6. If cycles_main has budget to replenish another slice, do so and stay in JIT! */
+    /* 6. If cycles_main has budget to replenish another event slice, do so and stay in JIT! */
     if (cycles_main > 0) {
-        int32_t next_slice = (cycles_main > dyn_cyc_period) ? dyn_cyc_period : cycles_main;
-        cpu_state._cycles += next_slice;
-        dyn_cycles_start   = cpu_state._cycles;
-        cycles_old         = cpu_state._cycles;
-        dyn_oldcyc         = cpu_state._cycles;
+        int32_t next_slice = codegen_next_event_slice(cycles_main);
+        codegen_arm_event_slice(next_slice);
         codegen_stats.jit_event_replenished++;
         if (codegen_hang_detect_active)
             codegen_dump_notify_event();
@@ -1727,10 +1795,11 @@ exec386_dynarec(int32_t cycs)
     uint64_t oldtsc;
     uint64_t delta;
 
-    int32_t cyc_period = cycs / (force_10ms ? 2000 : 200); /*5us*/
 #ifdef USE_NEW_DYNAREC
-    dyn_cyc_period = cyc_period;
+    dyn_cyc_period = cycs / (force_10ms ? 2000 : 200); /* 5us coalescing floor */
     jit_pacer_init();
+#else
+    int32_t cyc_period = cycs / (force_10ms ? 2000 : 200); /*5us*/
 #endif
 
 #    ifdef USE_ACYCS
@@ -1754,10 +1823,19 @@ exec386_dynarec(int32_t cycs)
             }
         }
 
+#ifdef USE_NEW_DYNAREC
+        while (timer_head && TIMER_VAL_LESS_THAN_VAL(timer_target, (uint64_t) tsc))
+            timer_process();
+        {
+            int32_t next_slice = codegen_next_event_slice(cycles_main);
+            cycles             = next_slice;
+            cycles_start       = next_slice;
+            dyn_cycles_start   = next_slice;
+            dyn_in_jit_slice   = 1;
+        }
+#else
         cycles += cyc_period;
         cycles_start = cycles;
-#ifdef USE_NEW_DYNAREC
-        dyn_cycles_start = cycles_start;
 #endif
 #    ifdef USE_NEW_DYNAREC
         uint64_t t_thread_start = codegen_profile_active ? host_rdtsc() : 0;
@@ -1778,8 +1856,13 @@ exec386_dynarec(int32_t cycs)
             oldtsc           = tsc;
             tsc_old          = tsc;
 #ifdef USE_NEW_DYNAREC
-            dyn_oldcyc       = oldcyc;
-            dyn_oldtsc       = oldtsc;
+            dyn_oldcyc              = oldcyc;
+            dyn_oldtsc              = oldtsc;
+            cpu_state.tsc_sync_base = (uint64_t) tsc + (int64_t) cycles;
+            if (cycles > dyn_cyc_period)
+                codegen_trim_slice_to_timer();
+            oldcyc = oldcyc2 = dyn_oldcyc;
+            cycles_start     = dyn_cycles_start;
 #endif
             if (cpu_end_block_after_ins || cpu_cache_enabled || cpu_force_interpreter || cpu_override_dynarec || cpu_flush_pending || (!CACHE_ON())) /*Interpret block*/
             {
@@ -1892,6 +1975,7 @@ exec386_dynarec(int32_t cycs)
 #    ifdef USE_GDBSTUB
             if (gdbstub_instruction()) {
 #        ifdef USE_NEW_DYNAREC
+                dyn_in_jit_slice = 0;
                 if (jit_frames_batch > 0) {
                     plat_pacer_advance(jit_frames_batch);
                     jit_frames_batch = 0;
@@ -1903,11 +1987,16 @@ exec386_dynarec(int32_t cycs)
         }
 
 #    ifdef USE_NEW_DYNAREC
+        dyn_in_jit_slice = 0;
+        cycles_start     = dyn_cycles_start;
         if (codegen_profile_active) {
             codegen_host_profile.tsc_total_cpu_thread += (host_rdtsc() - t_thread_start);
         }
 #    endif
         cycles_main -= (cycles_start - cycles);
+#    ifdef USE_NEW_DYNAREC
+        cycles = 0;
+#    endif
     }
 #ifdef USE_NEW_DYNAREC
     if (jit_frames_batch > 0) {

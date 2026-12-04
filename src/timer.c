@@ -37,6 +37,10 @@ timer_enable(pc_timer_t *timer)
         timer_head = timer;
         timer->next = timer->prev = NULL;
         timer_target = timer_head->ts_integer;
+#ifdef USE_NEW_DYNAREC
+        if (dyn_in_jit_slice && cpu_state._cycles > dyn_cyc_period)
+            codegen_trim_slice_to_timer();
+#endif
         return;
     }
 
@@ -56,6 +60,10 @@ timer_enable(pc_timer_t *timer)
             else {
                 timer_head = timer;
                 timer_target = timer_head->ts_integer;
+#ifdef USE_NEW_DYNAREC
+                if (dyn_in_jit_slice && cpu_state._cycles > dyn_cyc_period)
+                    codegen_trim_slice_to_timer();
+#endif
             }
             return;
         }
@@ -141,6 +149,10 @@ timer_process(void)
     }
 
     timer_target = timer_head->ts_integer;
+#ifdef USE_NEW_DYNAREC
+    if (dyn_in_jit_slice && cpu_state._cycles > dyn_cyc_period)
+        codegen_trim_slice_to_timer();
+#endif
 }
 
 void
@@ -288,4 +300,8 @@ timer_set_new_tsc(uint64_t new_tsc)
     }
 
     tsc = new_tsc;
+#ifdef USE_NEW_DYNAREC
+    if (dyn_in_jit_slice)
+        codegen_jit_reset_tsc_base();
+#endif
 }

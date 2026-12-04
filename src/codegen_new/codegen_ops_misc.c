@@ -933,9 +933,14 @@ ropRDTSC(UNUSED(codeblock_t *block), ir_data_t *ir, UNUSED(uint8_t opcode), UNUS
 
     codegen_accumulate_flush(ir);
 
+#if defined __amd64__ || defined _M_X64
+    uop_RDTSC(ir, IREG_EAX, 0);
+    uop_RDTSC(ir, IREG_EDX, 1);
+#else
     uop_CALL_FUNC(ir, jit_update_tsc);
     uop_MOV_REG_PTR(ir, IREG_EAX, (uint32_t *) &tsc);
     uop_MOV_REG_PTR(ir, IREG_EDX, ((uint32_t *) &tsc) + 1);
+#endif
 
     return op_pc;
 }
