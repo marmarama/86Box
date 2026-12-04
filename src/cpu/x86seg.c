@@ -161,13 +161,21 @@ seg_desc_lin_to_phys(uint32_t lin)
     if (!(cr0 & 0x80000000U))
         return lin & rammask;
 
-    int      saved_abrt = cpu_state.abrt;
-    uint32_t phys       = (uint32_t) mmutranslatereal(lin, 0);
-    if (cpu_state.abrt != saved_abrt) {
-        cpu_state.abrt = saved_abrt;
-        return 0xffffffffU;
+    uintptr_t rl = readlookup2[lin >> 12];
+    if (rl != (uintptr_t) -1) {
+        uintptr_t host_ptr = rl + (uintptr_t) lin;
+        if (ram && host_ptr >= (uintptr_t) ram) {
+            uint64_t off = (uint64_t) (host_ptr - (uintptr_t) ram);
+            if ((off >> 12) < (uint64_t) pages_sz &&
+                pages[off >> 12].mem == &ram[off & ~0xfffULL])
+                return ((uint32_t) off) & rammask;
+        }
     }
-    return (phys == 0xffffffffU) ? 0xffffffffU : (phys & rammask);
+
+    uint64_t phys = mmutranslate_noabrt(lin, 0);
+    if (phys == 0xffffffffffffffffULL)
+        return 0xffffffffU;
+    return ((uint32_t) phys) & rammask;
 }
 
 static __inline int
@@ -187,6 +195,34 @@ seg_desc_compute_phys(uint32_t lin_addr, uint32_t *phys0, uint32_t *phys7)
 }
 
 static __inline void
+cache_store_seg(uint16_t sel, uint8_t target_cpl, uint8_t is_ss, uint8_t stack32_flag,
+                const x86seg *s, uint32_t lin_addr)
+{
+    uint32_t phys0;
+    uint32_t phys7;
+    if (!seg_desc_compute_phys(lin_addr, &phys0, &phys7))
+        return;
+
+    uint32_t idx = ((sel >> 2) ^ (sel >> 8) ^ is_ss) & SEG_DESC_CACHE_MASK;
+    if (!seg_desc_cache_record_entry(idx, phys0, phys7))
+        return;
+
+    seg_desc_cache_entry_t *entry = &seg_desc_cache[idx];
+    entry->generation             = seg_desc_cache_gen;
+    entry->selector               = sel;
+    entry->cpl                    = target_cpl;
+    entry->is_ss                  = is_ss;
+    entry->stack32                = stack32_flag;
+    entry->base                   = s->base;
+    entry->limit                  = s->limit;
+    entry->limit_low              = s->limit_low;
+    entry->limit_high             = s->limit_high;
+    entry->access                 = s->access;
+    entry->ar_high                = s->ar_high;
+    entry->valid                  = 1;
+}
+
+static __inline void
 cache_store_cs(uint16_t seg, uint16_t *segdat, uint32_t lin_addr)
 {
     if (seg_desc_cache_overflow)
@@ -196,27 +232,7 @@ cache_store_cs(uint16_t seg, uint16_t *segdat, uint32_t lin_addr)
     if (segdat[2] & 0x0400)
         return;
 
-    uint32_t phys0;
-    uint32_t phys7;
-    if (!seg_desc_compute_phys(lin_addr, &phys0, &phys7))
-        return;
-
-    uint32_t idx = ((seg >> 2) ^ (seg >> 8) ^ 2) & SEG_DESC_CACHE_MASK;
-    seg_desc_cache_entry_t *entry = &seg_desc_cache[idx];
-    entry->generation = seg_desc_cache_gen;
-    entry->desc_phys0 = phys0;
-    entry->desc_phys7 = phys7;
-    entry->selector   = seg;
-    entry->cpl        = CPL;
-    entry->is_ss      = 2; /* 2 = CS */
-    entry->stack32    = (segdat[3] & 0x40) ? 1 : 0;
-    entry->base       = cpu_state.seg_cs.base;
-    entry->limit      = cpu_state.seg_cs.limit;
-    entry->limit_low  = cpu_state.seg_cs.limit_low;
-    entry->limit_high = cpu_state.seg_cs.limit_high;
-    entry->access     = cpu_state.seg_cs.access;
-    entry->ar_high    = cpu_state.seg_cs.ar_high;
-    entry->valid      = 1;
+    cache_store_seg(seg, CPL, 2, (segdat[3] & 0x40) ? 1 : 0, &cpu_state.seg_cs, lin_addr);
 }
 
 static __inline int
@@ -267,27 +283,7 @@ cache_store_ss(uint16_t newss, uint8_t target_cpl, uint16_t *segdat2, uint32_t l
     if (seg_desc_cache_overflow)
         return;
 
-    uint32_t phys0;
-    uint32_t phys7;
-    if (!seg_desc_compute_phys(lin_addr, &phys0, &phys7))
-        return;
-
-    uint32_t ss_idx = ((newss >> 2) ^ (newss >> 8) ^ 1) & SEG_DESC_CACHE_MASK;
-    seg_desc_cache_entry_t *ss_entry = &seg_desc_cache[ss_idx];
-    ss_entry->generation = seg_desc_cache_gen;
-    ss_entry->desc_phys0 = phys0;
-    ss_entry->desc_phys7 = phys7;
-    ss_entry->selector   = newss;
-    ss_entry->cpl        = target_cpl;
-    ss_entry->is_ss      = 1;
-    ss_entry->stack32    = (segdat2[3] & 0x40) ? 1 : 0;
-    ss_entry->base       = cpu_state.seg_ss.base;
-    ss_entry->limit      = cpu_state.seg_ss.limit;
-    ss_entry->limit_low  = cpu_state.seg_ss.limit_low;
-    ss_entry->limit_high = cpu_state.seg_ss.limit_high;
-    ss_entry->access     = cpu_state.seg_ss.access;
-    ss_entry->ar_high    = cpu_state.seg_ss.ar_high;
-    ss_entry->valid      = 1;
+    cache_store_seg(newss, target_cpl, 1, (segdat2[3] & 0x40) ? 1 : 0, &cpu_state.seg_ss, lin_addr);
 }
 
 void
@@ -648,28 +644,8 @@ loadseg_slow(uint16_t seg, x86seg *s)
             codegen_flat_ss = 0;
 #endif
 
-        if (!seg_desc_cache_overflow) {
-            uint32_t phys0;
-            uint32_t phys7;
-            if (seg_desc_compute_phys(addr, &phys0, &phys7)) {
-                uint32_t idx                  = ((seg >> 2) ^ (seg >> 8) ^ (s == &cpu_state.seg_ss)) & SEG_DESC_CACHE_MASK;
-                seg_desc_cache_entry_t *entry = &seg_desc_cache[idx];
-                entry->generation             = seg_desc_cache_gen;
-                entry->desc_phys0             = phys0;
-                entry->desc_phys7             = phys7;
-                entry->selector               = seg;
-                entry->cpl                    = CPL;
-                entry->is_ss                  = (s == &cpu_state.seg_ss);
-                entry->stack32                = (segdat[3] & 0x40) ? 1 : 0;
-                entry->base                   = s->base;
-                entry->limit                  = s->limit;
-                entry->limit_low              = s->limit_low;
-                entry->limit_high             = s->limit_high;
-                entry->access                 = s->access;
-                entry->ar_high                = s->ar_high;
-                entry->valid                  = 1;
-            }
-        }
+        if (!seg_desc_cache_overflow)
+            cache_store_seg(seg, CPL, (s == &cpu_state.seg_ss), (segdat[3] & 0x40) ? 1 : 0, s, addr);
     } else {
         s->access  = 0xe2;
         s->ar_high = 0x10;

@@ -51,13 +51,12 @@ extern void    x86ss(char *s, uint16_t error);
 extern void    x86ts(char *s, uint16_t error);
 extern void    do_seg_load(x86seg *s, uint16_t *segdat);
 
-#define SEG_DESC_CACHE_SIZE 256
-#define SEG_DESC_CACHE_MASK (SEG_DESC_CACHE_SIZE - 1)
+#define SEG_DESC_CACHE_SIZE  128
+#define SEG_DESC_CACHE_MASK  (SEG_DESC_CACHE_SIZE - 1)
+#define SEG_DESC_CACHE_WORDS (SEG_DESC_CACHE_SIZE >> 6)
 
 typedef struct seg_desc_cache_entry_t {
     uint32_t generation;
-    uint32_t desc_phys0;
-    uint32_t desc_phys7;
     uint16_t selector;
     uint8_t  cpl;
     uint8_t  is_ss;
@@ -85,6 +84,7 @@ extern uint64_t seg_desc_non_dt_skips;
 extern uint64_t seg_desc_selective_invalids;
 
 extern void seg_desc_cache_flush(void);
+extern int  seg_desc_cache_record_entry(uint32_t idx, uint32_t phys0, uint32_t phys7);
 extern void seg_desc_cache_notify_write(uint32_t phys_page, uint32_t offset, uint32_t size);
 extern void seg_desc_cache_update_pages(void);
 extern void seg_desc_cache_log_stats(void);

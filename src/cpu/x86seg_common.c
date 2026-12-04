@@ -56,11 +56,18 @@ uint64_t seg_desc_update_pages_calls = 0;
 uint64_t seg_desc_accessed_skips     = 0;
 uint64_t seg_desc_non_dt_skips       = 0;
 uint64_t seg_desc_selective_invalids = 0;
+typedef struct seg_desc_cache_phys_t {
+    uint32_t desc_phys0;
+    uint32_t desc_phys7;
+} seg_desc_cache_phys_t;
+
+static seg_desc_cache_phys_t seg_desc_cache_phys[SEG_DESC_CACHE_SIZE];
+static uint64_t              seg_desc_valid_mask[SEG_DESC_CACHE_WORDS];
 
 #define MAX_TRACKED_DESC_PAGES 64
 
 static uint32_t tracked_desc_pages[MAX_TRACKED_DESC_PAGES];
-static uint64_t tracked_desc_page_masks[MAX_TRACKED_DESC_PAGES];
+static uint64_t tracked_desc_cached_slots[MAX_TRACKED_DESC_PAGES][8];
 static int      num_tracked_desc_pages  = 0;
 static uint32_t tracked_gdt_base        = 0;
 static uint32_t tracked_gdt_limit       = 0;
@@ -68,15 +75,59 @@ static uint32_t tracked_ldt_base        = 0;
 static uint32_t tracked_ldt_limit       = 0;
 static uint16_t tracked_ldt_seg         = 0;
 
+static void
+seg_desc_clear_tracking_bits(void)
+{
+    uint64_t any_valid = 0;
+    for (int k = 0; k < SEG_DESC_CACHE_WORDS; k++) {
+        any_valid |= seg_desc_valid_mask[k];
+        seg_desc_valid_mask[k] = 0;
+    }
+    if (any_valid) {
+        for (int i = 0; i < num_tracked_desc_pages; i++)
+            memset(tracked_desc_cached_slots[i], 0, sizeof(tracked_desc_cached_slots[i]));
+    }
+}
+
 void
 seg_desc_cache_flush(void)
 {
     seg_desc_cache_flushes++;
     seg_desc_cache_gen++;
+    seg_desc_clear_tracking_bits();
     if (seg_desc_cache_gen == 0) {
         seg_desc_cache_gen = 1;
         memset(seg_desc_cache, 0, sizeof(seg_desc_cache));
     }
+}
+
+int
+seg_desc_cache_record_entry(uint32_t idx, uint32_t phys0, uint32_t phys7)
+{
+    uint32_t p0 = phys0 >> 12;
+    uint32_t p7 = phys7 >> 12;
+    int      t0 = -1;
+    int      t7 = -1;
+
+    for (int i = 0; i < num_tracked_desc_pages; i++) {
+        if (tracked_desc_pages[i] == p0)
+            t0 = i;
+        if (tracked_desc_pages[i] == p7)
+            t7 = i;
+    }
+    if (t0 < 0 || t7 < 0)
+        return 0;
+
+    uint32_t s0 = (phys0 & 0xfffU) >> 3;
+    uint32_t s7 = (phys7 & 0xfffU) >> 3;
+    tracked_desc_cached_slots[t0][s0 >> 6] |= 1ULL << (s0 & 63U);
+    if (t7 != t0 || s7 != s0)
+        tracked_desc_cached_slots[t7][s7 >> 6] |= 1ULL << (s7 & 63U);
+
+    seg_desc_cache_phys[idx].desc_phys0 = phys0;
+    seg_desc_cache_phys[idx].desc_phys7 = phys7;
+    seg_desc_valid_mask[idx >> 6] |= 1ULL << (idx & 63U);
+    return 1;
 }
 
 void
@@ -84,15 +135,6 @@ seg_desc_cache_notify_write(uint32_t phys_page, uint32_t offset, uint32_t size)
 {
     if (seg_desc_cache_overflow)
         return;
-
-    uint32_t off0 = offset & 0xfffU;
-    uint32_t off1 = (size >= 0x1000U) ? 0xfffU : (off0 + size - 1U);
-    if (off1 > 0xfffU)
-        off1 = 0xfffU;
-
-    uint32_t c0    = off0 >> 6;
-    uint32_t c1    = off1 >> 6;
-    uint64_t cmask = (~0ULL >> (63U - (c1 - c0))) << c0;
 
     int found = -1;
     for (int i = 0; i < num_tracked_desc_pages; i++) {
@@ -106,7 +148,62 @@ seg_desc_cache_notify_write(uint32_t phys_page, uint32_t offset, uint32_t size)
         return;
     }
 
-    if (!(tracked_desc_page_masks[found] & cmask)) {
+    uint64_t any_valid = 0;
+    for (int k = 0; k < SEG_DESC_CACHE_WORDS; k++)
+        any_valid |= seg_desc_valid_mask[k];
+    if (!any_valid) {
+        seg_desc_non_dt_skips++;
+        return;
+    }
+
+    if (size >= 0x1000U) {
+        uint64_t page_cached = 0;
+        for (int w = 0; w < 8; w++)
+            page_cached |= tracked_desc_cached_slots[found][w];
+        if (!page_cached) {
+            seg_desc_non_dt_skips++;
+            return;
+        }
+
+        seg_desc_selective_invalids++;
+        for (int k = 0; k < SEG_DESC_CACHE_WORDS; k++) {
+            uint64_t m = seg_desc_valid_mask[k];
+            while (m) {
+                int bit = __builtin_ctzll(m);
+                m &= m - 1ULL;
+                int idx = (k << 6) + bit;
+                if (!seg_desc_cache[idx].valid || seg_desc_cache[idx].generation != seg_desc_cache_gen) {
+                    seg_desc_valid_mask[k] &= ~(1ULL << bit);
+                    continue;
+                }
+                uint32_t d0 = seg_desc_cache_phys[idx].desc_phys0;
+                uint32_t d7 = seg_desc_cache_phys[idx].desc_phys7;
+                if ((d0 >> 12) == phys_page || (d7 >> 12) == phys_page) {
+                    seg_desc_cache[idx].valid = 0;
+                    seg_desc_valid_mask[k] &= ~(1ULL << bit);
+                }
+            }
+        }
+        memset(tracked_desc_cached_slots[found], 0, sizeof(tracked_desc_cached_slots[found]));
+        return;
+    }
+
+    uint32_t off0 = offset & 0xfffU;
+    uint32_t off1 = off0 + size - 1U;
+    if (off1 > 0xfffU)
+        off1 = 0xfffU;
+
+    uint32_t s0  = off0 >> 3;
+    uint32_t s1  = off1 >> 3;
+    uint32_t w0  = s0 >> 6;
+    uint64_t m0  = 1ULL << (s0 & 63U);
+    uint64_t hit = tracked_desc_cached_slots[found][w0] & m0;
+    uint32_t w1  = s1 >> 6;
+    uint64_t m1  = 1ULL << (s1 & 63U);
+    if (s1 != s0)
+        hit |= tracked_desc_cached_slots[found][w1] & m1;
+
+    if (!hit) {
         seg_desc_non_dt_skips++;
         return;
     }
@@ -115,28 +212,51 @@ seg_desc_cache_notify_write(uint32_t phys_page, uint32_t offset, uint32_t size)
     uint32_t w_end   = (phys_page << 12) + off1;
 
     seg_desc_selective_invalids++;
-    for (int i = 0; i < SEG_DESC_CACHE_SIZE; i++) {
-        seg_desc_cache_entry_t *entry = &seg_desc_cache[i];
-        if (!entry->valid || entry->generation != seg_desc_cache_gen)
-            continue;
+    int kept0 = 0;
+    int kept1 = 0;
+    for (int k = 0; k < SEG_DESC_CACHE_WORDS; k++) {
+        uint64_t m = seg_desc_valid_mask[k];
+        while (m) {
+            int bit = __builtin_ctzll(m);
+            m &= m - 1ULL;
+            int idx = (k << 6) + bit;
+            if (!seg_desc_cache[idx].valid || seg_desc_cache[idx].generation != seg_desc_cache_gen) {
+                seg_desc_valid_mask[k] &= ~(1ULL << bit);
+                continue;
+            }
 
-        uint32_t d0 = entry->desc_phys0;
-        uint32_t d7 = entry->desc_phys7;
-        if (d0 == 0xffffffffU || d7 == 0xffffffffU) {
-            entry->valid = 0;
-            continue;
-        }
-
-        uint32_t p0 = d0 >> 12;
-        uint32_t p7 = d7 >> 12;
-        if (p0 == p7) {
-            if (p0 == phys_page && w_end >= d0 && w_start <= d7)
-                entry->valid = 0;
-        } else {
-            if ((p0 == phys_page && w_end >= d0) || (p7 == phys_page && w_start <= d7))
-                entry->valid = 0;
+            uint32_t d0      = seg_desc_cache_phys[idx].desc_phys0;
+            uint32_t d7      = seg_desc_cache_phys[idx].desc_phys7;
+            uint32_t p0      = d0 >> 12;
+            uint32_t p7      = d7 >> 12;
+            int      overlap = (p0 == p7)
+                                   ? (p0 == phys_page && w_end >= d0 && w_start <= d7)
+                                   : ((p0 == phys_page && w_end >= d0) || (p7 == phys_page && w_start <= d7));
+            if (overlap) {
+                seg_desc_cache[idx].valid = 0;
+                seg_desc_valid_mask[k] &= ~(1ULL << bit);
+            } else {
+                if (p0 == phys_page) {
+                    uint32_t es0 = (d0 & 0xfffU) >> 3;
+                    if (es0 == s0)
+                        kept0 = 1;
+                    else if (s1 != s0 && es0 == s1)
+                        kept1 = 1;
+                }
+                if (p7 == phys_page) {
+                    uint32_t es7 = (d7 & 0xfffU) >> 3;
+                    if (es7 == s0)
+                        kept0 = 1;
+                    else if (s1 != s0 && es7 == s1)
+                        kept1 = 1;
+                }
+            }
         }
     }
+    if (!kept0)
+        tracked_desc_cached_slots[found][w0] &= ~m0;
+    if (s1 != s0 && !kept1)
+        tracked_desc_cached_slots[found][w1] &= ~m1;
 }
 
 void
@@ -153,8 +273,7 @@ seg_desc_cache_log_stats(void)
 
 static void
 track_dt_range(uint32_t base, uint32_t limit,
-               uint32_t *new_pages, uint64_t *new_masks,
-               int *new_count, int *new_overflow, int saved_abrt)
+               uint32_t *new_pages, int *new_count, int *new_overflow, int saved_abrt)
 {
     uint32_t start_lin = base;
     uint32_t end_lin   = base + limit;
@@ -170,28 +289,18 @@ track_dt_range(uint32_t base, uint32_t limit,
         if (phys != 0xffffffffU) {
             uint32_t p = (phys & rammask) >> 12;
             if (p < pages_sz) {
-                uint32_t off0  = (lin == (start_lin & ~0xfffU)) ? (start_lin & 0xfffU) : 0U;
-                uint32_t off1  = ((lin | 0xfffU) <= end_lin) ? 0xfffU : (end_lin & 0xfffU);
-                uint32_t c0    = off0 >> 6;
-                uint32_t c1    = off1 >> 6;
-                uint64_t cmask = (~0ULL >> (63U - (c1 - c0))) << c0;
-
                 int found = 0;
                 for (int j = 0; j < *new_count; j++) {
                     if (new_pages[j] == p) {
-                        new_masks[j] |= cmask;
                         found = 1;
                         break;
                     }
                 }
                 if (!found) {
-                    if (*new_count < MAX_TRACKED_DESC_PAGES) {
-                        new_pages[*new_count] = p;
-                        new_masks[*new_count] = cmask;
-                        (*new_count)++;
-                    } else {
+                    if (*new_count < MAX_TRACKED_DESC_PAGES)
+                        new_pages[(*new_count)++] = p;
+                    else
                         *new_overflow = 1;
-                    }
                 }
             }
         } else {
@@ -212,7 +321,6 @@ seg_desc_cache_update_pages(void)
         return;
 
     uint32_t new_tracked_pages[MAX_TRACKED_DESC_PAGES];
-    uint64_t new_tracked_masks[MAX_TRACKED_DESC_PAGES];
     int      new_num_tracked_pages = 0;
     int      new_overflow          = 0;
 
@@ -222,14 +330,12 @@ seg_desc_cache_update_pages(void)
         /* 1. Track GDT pages */
         if (gdt.limit > 0)
             track_dt_range(gdt.base, gdt.limit,
-                           new_tracked_pages, new_tracked_masks,
-                           &new_num_tracked_pages, &new_overflow, saved_abrt);
+                           new_tracked_pages, &new_num_tracked_pages, &new_overflow, saved_abrt);
 
         /* 2. Track LDT pages */
         if (ldt.limit > 0 && ldt.seg != 0)
             track_dt_range(ldt.base, ldt.limit,
-                           new_tracked_pages, new_tracked_masks,
-                           &new_num_tracked_pages, &new_overflow, saved_abrt);
+                           new_tracked_pages, &new_num_tracked_pages, &new_overflow, saved_abrt);
     }
 
     int changed = (seg_desc_cache_overflow != new_overflow) ||
@@ -239,8 +345,7 @@ seg_desc_cache_update_pages(void)
                   (ldt.seg != tracked_ldt_seg);
     if (!changed) {
         for (int i = 0; i < new_num_tracked_pages; i++) {
-            if (tracked_desc_pages[i] != new_tracked_pages[i] ||
-                tracked_desc_page_masks[i] != new_tracked_masks[i]) {
+            if (tracked_desc_pages[i] != new_tracked_pages[i]) {
                 changed = 1;
                 break;
             }
@@ -249,6 +354,9 @@ seg_desc_cache_update_pages(void)
 
     if (!changed)
         return;
+
+    /* Clear cached-slot bits BEFORE num_tracked_desc_pages shrinks/changes */
+    seg_desc_clear_tracking_bits();
 
     /* Configuration or physical mapping changed: clear old tracked pages */
     for (int i = 0; i < num_tracked_desc_pages; i++) {
@@ -262,8 +370,8 @@ seg_desc_cache_update_pages(void)
         uint32_t p = new_tracked_pages[i];
         if (p < pages_sz)
             pages[p].has_desc_table = 1;
-        tracked_desc_pages[i]      = p;
-        tracked_desc_page_masks[i] = new_tracked_masks[i];
+        tracked_desc_pages[i] = p;
+        memset(tracked_desc_cached_slots[i], 0, sizeof(tracked_desc_cached_slots[i]));
     }
     num_tracked_desc_pages  = new_num_tracked_pages;
     seg_desc_cache_overflow = new_overflow;
