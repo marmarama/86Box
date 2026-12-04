@@ -54,10 +54,13 @@ uint64_t seg_desc_cache_misses       = 0;
 uint64_t seg_desc_cache_flushes      = 0;
 uint64_t seg_desc_update_pages_calls = 0;
 uint64_t seg_desc_accessed_skips     = 0;
+uint64_t seg_desc_non_dt_skips       = 0;
+uint64_t seg_desc_selective_invalids = 0;
 
 #define MAX_TRACKED_DESC_PAGES 64
 
 static uint32_t tracked_desc_pages[MAX_TRACKED_DESC_PAGES];
+static uint64_t tracked_desc_page_masks[MAX_TRACKED_DESC_PAGES];
 static int      num_tracked_desc_pages  = 0;
 static uint32_t tracked_gdt_base        = 0;
 static uint32_t tracked_gdt_limit       = 0;
@@ -77,14 +80,127 @@ seg_desc_cache_flush(void)
 }
 
 void
+seg_desc_cache_notify_write(uint32_t phys_page, uint32_t offset, uint32_t size)
+{
+    if (seg_desc_cache_overflow)
+        return;
+
+    uint32_t off0 = offset & 0xfffU;
+    uint32_t off1 = (size >= 0x1000U) ? 0xfffU : (off0 + size - 1U);
+    if (off1 > 0xfffU)
+        off1 = 0xfffU;
+
+    uint32_t c0    = off0 >> 6;
+    uint32_t c1    = off1 >> 6;
+    uint64_t cmask = (~0ULL >> (63U - (c1 - c0))) << c0;
+
+    int found = -1;
+    for (int i = 0; i < num_tracked_desc_pages; i++) {
+        if (tracked_desc_pages[i] == phys_page) {
+            found = i;
+            break;
+        }
+    }
+    if (found < 0) {
+        seg_desc_cache_flush();
+        return;
+    }
+
+    if (!(tracked_desc_page_masks[found] & cmask)) {
+        seg_desc_non_dt_skips++;
+        return;
+    }
+
+    uint32_t w_start = (phys_page << 12) + off0;
+    uint32_t w_end   = (phys_page << 12) + off1;
+
+    seg_desc_selective_invalids++;
+    for (int i = 0; i < SEG_DESC_CACHE_SIZE; i++) {
+        seg_desc_cache_entry_t *entry = &seg_desc_cache[i];
+        if (!entry->valid || entry->generation != seg_desc_cache_gen)
+            continue;
+
+        uint32_t d0 = entry->desc_phys0;
+        uint32_t d7 = entry->desc_phys7;
+        if (d0 == 0xffffffffU || d7 == 0xffffffffU) {
+            entry->valid = 0;
+            continue;
+        }
+
+        uint32_t p0 = d0 >> 12;
+        uint32_t p7 = d7 >> 12;
+        if (p0 == p7) {
+            if (p0 == phys_page && w_end >= d0 && w_start <= d7)
+                entry->valid = 0;
+        } else {
+            if ((p0 == phys_page && w_end >= d0) || (p7 == phys_page && w_start <= d7))
+                entry->valid = 0;
+        }
+    }
+}
+
+void
 seg_desc_cache_log_stats(void)
 {
     uint64_t total = seg_desc_cache_hits + seg_desc_cache_misses;
     double hit_pct = total ? ((double) seg_desc_cache_hits * 100.0 / (double) total) : 0.0;
-    pclog("SEG_DESC_CACHE: hits=%" PRIu64 ", misses=%" PRIu64 " (%.1f%% hit), flushes=%" PRIu64 ", update_pages=%" PRIu64 ", accessed_skips=%" PRIu64 ", overflow=%d\n",
+    pclog("SEG_DESC_CACHE: hits=%" PRIu64 ", misses=%" PRIu64 " (%.1f%% hit), flushes=%" PRIu64 ", update_pages=%" PRIu64 ", accessed_skips=%" PRIu64 ", non_dt_skips=%" PRIu64 ", sel_invalids=%" PRIu64 ", overflow=%d\n",
           seg_desc_cache_hits, seg_desc_cache_misses, hit_pct,
           seg_desc_cache_flushes, seg_desc_update_pages_calls,
-          seg_desc_accessed_skips, seg_desc_cache_overflow);
+          seg_desc_accessed_skips, seg_desc_non_dt_skips,
+          seg_desc_selective_invalids, seg_desc_cache_overflow);
+}
+
+static void
+track_dt_range(uint32_t base, uint32_t limit,
+               uint32_t *new_pages, uint64_t *new_masks,
+               int *new_count, int *new_overflow, int saved_abrt)
+{
+    uint32_t start_lin = base;
+    uint32_t end_lin   = base + limit;
+    if (end_lin < start_lin)
+        end_lin = 0xffffffffU;
+
+    for (uint32_t lin = (start_lin & ~0xfffU); lin <= end_lin; lin += 0x1000U) {
+        uint32_t phys = (cr0 & 0x80000000U) ? (uint32_t) mmutranslatereal(lin, 0) : lin;
+        if (cpu_state.abrt != saved_abrt) {
+            cpu_state.abrt = saved_abrt;
+            phys           = 0xffffffffU;
+        }
+        if (phys != 0xffffffffU) {
+            uint32_t p = (phys & rammask) >> 12;
+            if (p < pages_sz) {
+                uint32_t off0  = (lin == (start_lin & ~0xfffU)) ? (start_lin & 0xfffU) : 0U;
+                uint32_t off1  = ((lin | 0xfffU) <= end_lin) ? 0xfffU : (end_lin & 0xfffU);
+                uint32_t c0    = off0 >> 6;
+                uint32_t c1    = off1 >> 6;
+                uint64_t cmask = (~0ULL >> (63U - (c1 - c0))) << c0;
+
+                int found = 0;
+                for (int j = 0; j < *new_count; j++) {
+                    if (new_pages[j] == p) {
+                        new_masks[j] |= cmask;
+                        found = 1;
+                        break;
+                    }
+                }
+                if (!found) {
+                    if (*new_count < MAX_TRACKED_DESC_PAGES) {
+                        new_pages[*new_count] = p;
+                        new_masks[*new_count] = cmask;
+                        (*new_count)++;
+                    } else {
+                        *new_overflow = 1;
+                    }
+                }
+            }
+        } else {
+            /* DT page failed translation; cannot safely track modifications */
+            *new_overflow = 1;
+        }
+        if (lin >= 0xfffff000U)
+            break;
+    }
 }
 
 void
@@ -96,6 +212,7 @@ seg_desc_cache_update_pages(void)
         return;
 
     uint32_t new_tracked_pages[MAX_TRACKED_DESC_PAGES];
+    uint64_t new_tracked_masks[MAX_TRACKED_DESC_PAGES];
     int      new_num_tracked_pages = 0;
     int      new_overflow          = 0;
 
@@ -103,82 +220,16 @@ seg_desc_cache_update_pages(void)
         int saved_abrt = cpu_state.abrt;
 
         /* 1. Track GDT pages */
-        if (gdt.limit > 0) {
-            uint32_t start_lin = gdt.base;
-            uint32_t end_lin   = gdt.base + gdt.limit;
-            if (end_lin < start_lin)
-                end_lin = 0xffffffff;
-            for (uint32_t lin = (start_lin & ~0xfff); lin <= end_lin; lin += 0x1000) {
-                uint32_t phys = (cr0 & 0x80000000) ? (uint32_t) mmutranslatereal(lin, 0) : lin;
-                if (cpu_state.abrt != saved_abrt) {
-                    cpu_state.abrt = saved_abrt;
-                    phys           = 0xffffffff;
-                }
-                if (phys != 0xffffffff) {
-                    uint32_t p = (phys & rammask) >> 12;
-                    if (p < pages_sz) {
-                        int found = 0;
-                        for (int j = 0; j < new_num_tracked_pages; j++) {
-                            if (new_tracked_pages[j] == p) {
-                                found = 1;
-                                break;
-                            }
-                        }
-                        if (!found) {
-                            if (new_num_tracked_pages < MAX_TRACKED_DESC_PAGES) {
-                                new_tracked_pages[new_num_tracked_pages++] = p;
-                            } else {
-                                new_overflow = 1;
-                            }
-                        }
-                    }
-                } else {
-                    /* GDT page failed translation; cannot safely track modifications */
-                    new_overflow = 1;
-                }
-                if (lin >= 0xfffff000)
-                    break;
-            }
-        }
+        if (gdt.limit > 0)
+            track_dt_range(gdt.base, gdt.limit,
+                           new_tracked_pages, new_tracked_masks,
+                           &new_num_tracked_pages, &new_overflow, saved_abrt);
 
         /* 2. Track LDT pages */
-        if (ldt.limit > 0 && ldt.seg != 0) {
-            uint32_t start_lin = ldt.base;
-            uint32_t end_lin   = ldt.base + ldt.limit;
-            if (end_lin < start_lin)
-                end_lin = 0xffffffff;
-            for (uint32_t lin = (start_lin & ~0xfff); lin <= end_lin; lin += 0x1000) {
-                uint32_t phys = (cr0 & 0x80000000) ? (uint32_t) mmutranslatereal(lin, 0) : lin;
-                if (cpu_state.abrt != saved_abrt) {
-                    cpu_state.abrt = saved_abrt;
-                    phys           = 0xffffffff;
-                }
-                if (phys != 0xffffffff) {
-                    uint32_t p = (phys & rammask) >> 12;
-                    if (p < pages_sz) {
-                        int found = 0;
-                        for (int j = 0; j < new_num_tracked_pages; j++) {
-                            if (new_tracked_pages[j] == p) {
-                                found = 1;
-                                break;
-                            }
-                        }
-                        if (!found) {
-                            if (new_num_tracked_pages < MAX_TRACKED_DESC_PAGES) {
-                                new_tracked_pages[new_num_tracked_pages++] = p;
-                            } else {
-                                new_overflow = 1;
-                            }
-                        }
-                    }
-                } else {
-                    /* LDT page failed translation */
-                    new_overflow = 1;
-                }
-                if (lin >= 0xfffff000)
-                    break;
-            }
-        }
+        if (ldt.limit > 0 && ldt.seg != 0)
+            track_dt_range(ldt.base, ldt.limit,
+                           new_tracked_pages, new_tracked_masks,
+                           &new_num_tracked_pages, &new_overflow, saved_abrt);
     }
 
     int changed = (seg_desc_cache_overflow != new_overflow) ||
@@ -188,7 +239,8 @@ seg_desc_cache_update_pages(void)
                   (ldt.seg != tracked_ldt_seg);
     if (!changed) {
         for (int i = 0; i < new_num_tracked_pages; i++) {
-            if (tracked_desc_pages[i] != new_tracked_pages[i]) {
+            if (tracked_desc_pages[i] != new_tracked_pages[i] ||
+                tracked_desc_page_masks[i] != new_tracked_masks[i]) {
                 changed = 1;
                 break;
             }
@@ -210,7 +262,8 @@ seg_desc_cache_update_pages(void)
         uint32_t p = new_tracked_pages[i];
         if (p < pages_sz)
             pages[p].has_desc_table = 1;
-        tracked_desc_pages[i] = p;
+        tracked_desc_pages[i]      = p;
+        tracked_desc_page_masks[i] = new_tracked_masks[i];
     }
     num_tracked_desc_pages  = new_num_tracked_pages;
     seg_desc_cache_overflow = new_overflow;

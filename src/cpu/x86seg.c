@@ -155,8 +155,39 @@ load_cached_cs(uint16_t seg)
     return 0;
 }
 
+static __inline uint32_t
+seg_desc_lin_to_phys(uint32_t lin)
+{
+    if (!(cr0 & 0x80000000U))
+        return lin & rammask;
+
+    int      saved_abrt = cpu_state.abrt;
+    uint32_t phys       = (uint32_t) mmutranslatereal(lin, 0);
+    if (cpu_state.abrt != saved_abrt) {
+        cpu_state.abrt = saved_abrt;
+        return 0xffffffffU;
+    }
+    return (phys == 0xffffffffU) ? 0xffffffffU : (phys & rammask);
+}
+
+static __inline int
+seg_desc_compute_phys(uint32_t lin_addr, uint32_t *phys0, uint32_t *phys7)
+{
+    uint32_t p0 = seg_desc_lin_to_phys(lin_addr);
+    if (p0 == 0xffffffffU)
+        return 0;
+
+    uint32_t p7 = ((lin_addr & 0xfffU) <= 0xff8U) ? (p0 + 7U) : seg_desc_lin_to_phys(lin_addr + 7U);
+    if (p7 == 0xffffffffU)
+        return 0;
+
+    *phys0 = p0;
+    *phys7 = p7;
+    return 1;
+}
+
 static __inline void
-cache_store_cs(uint16_t seg, uint16_t *segdat)
+cache_store_cs(uint16_t seg, uint16_t *segdat, uint32_t lin_addr)
 {
     if (seg_desc_cache_overflow)
         return;
@@ -165,9 +196,16 @@ cache_store_cs(uint16_t seg, uint16_t *segdat)
     if (segdat[2] & 0x0400)
         return;
 
+    uint32_t phys0;
+    uint32_t phys7;
+    if (!seg_desc_compute_phys(lin_addr, &phys0, &phys7))
+        return;
+
     uint32_t idx = ((seg >> 2) ^ (seg >> 8) ^ 2) & SEG_DESC_CACHE_MASK;
     seg_desc_cache_entry_t *entry = &seg_desc_cache[idx];
     entry->generation = seg_desc_cache_gen;
+    entry->desc_phys0 = phys0;
+    entry->desc_phys7 = phys7;
     entry->selector   = seg;
     entry->cpl        = CPL;
     entry->is_ss      = 2; /* 2 = CS */
@@ -224,14 +262,21 @@ load_cached_ss(uint16_t newss, uint8_t target_cpl, uint32_t newsp)
 }
 
 static __inline void
-cache_store_ss(uint16_t newss, uint8_t target_cpl, uint16_t *segdat2)
+cache_store_ss(uint16_t newss, uint8_t target_cpl, uint16_t *segdat2, uint32_t lin_addr)
 {
     if (seg_desc_cache_overflow)
+        return;
+
+    uint32_t phys0;
+    uint32_t phys7;
+    if (!seg_desc_compute_phys(lin_addr, &phys0, &phys7))
         return;
 
     uint32_t ss_idx = ((newss >> 2) ^ (newss >> 8) ^ 1) & SEG_DESC_CACHE_MASK;
     seg_desc_cache_entry_t *ss_entry = &seg_desc_cache[ss_idx];
     ss_entry->generation = seg_desc_cache_gen;
+    ss_entry->desc_phys0 = phys0;
+    ss_entry->desc_phys7 = phys7;
     ss_entry->selector   = newss;
     ss_entry->cpl        = target_cpl;
     ss_entry->is_ss      = 1;
@@ -604,20 +649,26 @@ loadseg_slow(uint16_t seg, x86seg *s)
 #endif
 
         if (!seg_desc_cache_overflow) {
-            uint32_t idx                  = ((seg >> 2) ^ (seg >> 8) ^ (s == &cpu_state.seg_ss)) & SEG_DESC_CACHE_MASK;
-            seg_desc_cache_entry_t *entry = &seg_desc_cache[idx];
-            entry->generation             = seg_desc_cache_gen;
-            entry->selector               = seg;
-            entry->cpl                    = CPL;
-            entry->is_ss                  = (s == &cpu_state.seg_ss);
-            entry->stack32                = (segdat[3] & 0x40) ? 1 : 0;
-            entry->base                   = s->base;
-            entry->limit                  = s->limit;
-            entry->limit_low              = s->limit_low;
-            entry->limit_high             = s->limit_high;
-            entry->access                 = s->access;
-            entry->ar_high                = s->ar_high;
-            entry->valid                  = 1;
+            uint32_t phys0;
+            uint32_t phys7;
+            if (seg_desc_compute_phys(addr, &phys0, &phys7)) {
+                uint32_t idx                  = ((seg >> 2) ^ (seg >> 8) ^ (s == &cpu_state.seg_ss)) & SEG_DESC_CACHE_MASK;
+                seg_desc_cache_entry_t *entry = &seg_desc_cache[idx];
+                entry->generation             = seg_desc_cache_gen;
+                entry->desc_phys0             = phys0;
+                entry->desc_phys7             = phys7;
+                entry->selector               = seg;
+                entry->cpl                    = CPL;
+                entry->is_ss                  = (s == &cpu_state.seg_ss);
+                entry->stack32                = (segdat[3] & 0x40) ? 1 : 0;
+                entry->base                   = s->base;
+                entry->limit                  = s->limit;
+                entry->limit_low              = s->limit_low;
+                entry->limit_high             = s->limit_high;
+                entry->access                 = s->access;
+                entry->ar_high                = s->ar_high;
+                entry->valid                  = 1;
+            }
         }
     } else {
         s->access  = 0xe2;
@@ -826,7 +877,7 @@ loadcs(uint16_t seg)
             if (set_descriptor_accessed(addr, segdat))
                 return;
 
-            cache_store_cs(seg, segdat);
+            cache_store_cs(seg, segdat, addr);
         } else {
             /* System segment */
             switch (segdat[2] & 0x0f00) {
@@ -923,7 +974,7 @@ loadcsjmp(uint16_t seg, uint32_t old_pc)
             segdat[2] = (segdat[2] & ~(3 << 13)) | (CPL << 13);
 
             do_seg_load(&cpu_state.seg_cs, segdat);
-            cache_store_cs(seg, segdat);
+            cache_store_cs(seg, segdat, addr);
             if ((CPL == 3) && (oldcpl != 3))
                 flushmmucache_cpl();
 #ifdef USE_NEW_DYNAREC
@@ -1252,7 +1303,7 @@ loadcscall(uint16_t seg)
                 seg = (seg & 0xfffc) | CPL;
             CS = seg;
             do_seg_load(&cpu_state.seg_cs, segdat);
-            cache_store_cs(seg, segdat);
+            cache_store_cs(seg, segdat, addr);
             if ((CPL == 3) && (oldcpl != 3))
                 flushmmucache_cpl();
 #ifdef USE_NEW_DYNAREC
@@ -1739,6 +1790,20 @@ pmoderetf(int is32, uint16_t off)
         x86gpf("pmoderetf(): Selector > DT limit", seg & 0xfffc);
         return;
     }
+    if ((CPL == (seg & 0x0003)) && load_cached_cs(seg)) {
+        if (stack32)
+            ESP += off;
+        else
+            SP += off;
+        cpu_state.pc = newpc;
+        if ((CPL == 3) && (oldcpl != 3))
+            flushmmucache_cpl();
+#ifdef USE_NEW_DYNAREC
+        oldcpl = CPL;
+#endif
+        cycles -= timing_retf_pm;
+        return;
+    }
     addr += dt->base;
     read_descriptor(addr, segdat, segdat32, 1);
     if (cpu_state.abrt) {
@@ -1755,16 +1820,6 @@ pmoderetf(int is32, uint16_t off)
         SP += off;
 
     if (CPL == (seg & 0x0003)) {
-        if (load_cached_cs(seg)) {
-            cpu_state.pc = newpc;
-            if ((CPL == 3) && (oldcpl != 3))
-                flushmmucache_cpl();
-#ifdef USE_NEW_DYNAREC
-            oldcpl = CPL;
-#endif
-            cycles -= timing_retf_pm;
-            return;
-        }
         x86seg_log("RETF CPL = RPL  %04X\n", segdat[2]);
         switch (segdat[2] & 0x1f00) {
             case 0x1000:
@@ -1812,7 +1867,7 @@ pmoderetf(int is32, uint16_t off)
         CS = seg;
         do_seg_load(&cpu_state.seg_cs, segdat);
         cpu_state.seg_cs.access = (cpu_state.seg_cs.access & ~(3 << 5)) | ((CS & 3) << 5);
-        cache_store_cs(seg, segdat);
+        cache_store_cs(seg, segdat, addr);
         if ((CPL == 3) && (oldcpl != 3))
             flushmmucache_cpl();
 #ifdef USE_NEW_DYNAREC
@@ -1927,7 +1982,7 @@ pmoderetf(int is32, uint16_t off)
 
             set_descriptor_accessed(addr, segdat2);
             set_descriptor_accessed(oaddr, segdat);
-            cache_store_ss(newss, seg & 3, segdat2);
+            cache_store_ss(newss, seg & 3, segdat2, addr);
         }
         /* Conforming segments don't change CPL, so CPL = RPL */
         if (segdat[2] & 0x0400)
@@ -1935,7 +1990,7 @@ pmoderetf(int is32, uint16_t off)
         cpu_state.pc = newpc;
         CS           = seg;
         do_seg_load(&cpu_state.seg_cs, segdat);
-        cache_store_cs(seg, segdat);
+        cache_store_cs(seg, segdat, oaddr);
         if ((CPL == 3) && (oldcpl != 3))
             flushmmucache_cpl();
 #ifdef USE_NEW_DYNAREC
@@ -2449,6 +2504,20 @@ pmodeiret(int is32)
         x86gpf("pmodeiret(): RPL < CPL", seg & 0xfffc);
         return;
     }
+    if (((seg & 0x0003) == CPL) && load_cached_cs(seg)) {
+        if ((CPL == 3) && (oldcpl != 3))
+            flushmmucache_cpl();
+#ifdef USE_NEW_DYNAREC
+        oldcpl = CPL;
+#endif
+        cycles -= timing_iret_pm;
+        cpu_state.pc    = newpc;
+        cpu_state.flags = (cpu_state.flags & ~flagmask) | (tempflags & flagmask & 0xffd5) | 2;
+        if (is32)
+            cpu_state.eflags = (cpu_state.eflags & (uint16_t) ~eflagmask) |
+                               ((tempflags >> 16) & eflagmask);
+        return;
+    }
     read_descriptor(addr, segdat, segdat32, 1);
     if (cpu_state.abrt) {
         ESP = oldsp;
@@ -2493,20 +2562,6 @@ pmodeiret(int is32)
         return;
     }
     if ((seg & 0x0003) == CPL) {
-        if (load_cached_cs(seg)) {
-            if ((CPL == 3) && (oldcpl != 3))
-                flushmmucache_cpl();
-#ifdef USE_NEW_DYNAREC
-            oldcpl = CPL;
-#endif
-            cycles -= timing_iret_pm;
-            cpu_state.pc    = newpc;
-            cpu_state.flags = (cpu_state.flags & ~flagmask) | (tempflags & flagmask & 0xffd5) | 2;
-            if (is32)
-                cpu_state.eflags = (cpu_state.eflags & (uint16_t) ~eflagmask) |
-                                   ((tempflags >> 16) & eflagmask);
-            return;
-        }
         CS = seg;
         do_seg_load(&cpu_state.seg_cs, segdat);
         cpu_state.seg_cs.access = (cpu_state.seg_cs.access & ~0x60) | ((CS & 0x0003) << 5);
@@ -2518,7 +2573,7 @@ pmodeiret(int is32)
         set_use32(segdat[3] & 0x0040);
 
         set_descriptor_accessed(addr, segdat);
-        cache_store_cs(seg, segdat);
+        cache_store_cs(seg, segdat, addr);
         cycles -= timing_iret_pm;
     } else { /* Return to outer level */
         oaddr = addr;
@@ -2592,7 +2647,7 @@ pmodeiret(int is32)
 
             set_descriptor_accessed(addr, segdat2);
             set_descriptor_accessed(oaddr, segdat);
-            cache_store_ss(newss, seg & 3, segdat2);
+            cache_store_ss(newss, seg & 3, segdat2, addr);
         }
         /* Conforming segments don't change CPL, so CPL = RPL */
         if (segdat[2] & 0x0400)
@@ -2601,7 +2656,7 @@ pmodeiret(int is32)
         CS = seg;
         do_seg_load(&cpu_state.seg_cs, segdat);
         cpu_state.seg_cs.access = (cpu_state.seg_cs.access & ~0x60) | ((CS & 3) << 5);
-        cache_store_cs(seg, segdat);
+        cache_store_cs(seg, segdat, oaddr);
         if ((CPL == 3) && (oldcpl != 3))
             flushmmucache_cpl();
 #ifdef USE_NEW_DYNAREC

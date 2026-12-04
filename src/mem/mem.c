@@ -2547,7 +2547,7 @@ mem_write_ramb_page(uint32_t addr, uint8_t val, page_t *page)
         if ((page->code_present_mask & mask) || (page->byte_code_present_mask[byte_offset] & byte_mask))
             codegen_notify_code_write(page);
         if (page->has_desc_table && !seg_desc_setting_accessed)
-            seg_desc_cache_flush();
+            seg_desc_cache_notify_write((uint32_t) (page - pages), addr & 0xfffU, 1U);
     }
 }
 
@@ -2586,7 +2586,7 @@ mem_write_ramw_page(uint32_t addr, uint16_t val, page_t *page)
         if (page->byte_code_present_mask[byte_offset] & byte_mask)
             codegen_notify_code_write(page);
         if (page->has_desc_table && !seg_desc_setting_accessed)
-            seg_desc_cache_flush();
+            seg_desc_cache_notify_write((uint32_t) (page - pages), addr & 0xfffU, 2U);
     }
 }
 
@@ -2622,7 +2622,7 @@ mem_write_raml_page(uint32_t addr, uint32_t val, page_t *page)
                 codegen_notify_code_write(page);
         }
         if (page->has_desc_table && !seg_desc_setting_accessed)
-            seg_desc_cache_flush();
+            seg_desc_cache_notify_write((uint32_t) (page - pages), addr & 0xfffU, 4U);
     }
 }
 #else
@@ -2641,7 +2641,7 @@ mem_write_ramb_page(uint32_t addr, uint8_t val, page_t *page)
         page->dirty_mask[(addr >> PAGE_MASK_INDEX_SHIFT) & PAGE_MASK_INDEX_MASK] |= mask;
         page->mem[addr & 0xfff] = val;
         if (page->has_desc_table && !seg_desc_setting_accessed)
-            seg_desc_cache_flush();
+            seg_desc_cache_notify_write((uint32_t) (page - pages), addr & 0xfffU, 1U);
     }
 }
 
@@ -2662,7 +2662,7 @@ mem_write_ramw_page(uint32_t addr, uint16_t val, page_t *page)
         page->dirty_mask[(addr >> PAGE_MASK_INDEX_SHIFT) & PAGE_MASK_INDEX_MASK] |= mask;
         *(uint16_t *) &page->mem[addr & 0xfff] = val;
         if (page->has_desc_table && !seg_desc_setting_accessed)
-            seg_desc_cache_flush();
+            seg_desc_cache_notify_write((uint32_t) (page - pages), addr & 0xfffU, 2U);
     }
 }
 
@@ -2683,7 +2683,7 @@ mem_write_raml_page(uint32_t addr, uint32_t val, page_t *page)
         page->dirty_mask[(addr >> PAGE_MASK_INDEX_SHIFT) & PAGE_MASK_INDEX_MASK] |= mask;
         *(uint32_t *) &page->mem[addr & 0xfff] = val;
         if (page->has_desc_table && !seg_desc_setting_accessed)
-            seg_desc_cache_flush();
+            seg_desc_cache_notify_write((uint32_t) (page - pages), addr & 0xfffU, 4U);
     }
 }
 #endif
@@ -2898,7 +2898,7 @@ mem_invalidate_range(uint32_t start_addr, uint32_t end_addr)
             codegen_notify_code_write(page);
         }
         if (page && page->has_desc_table && !seg_desc_setting_accessed)
-            seg_desc_cache_flush();
+            seg_desc_cache_notify_write((uint32_t) (page - pages), 0U, 0x1000U);
     }
 #else
     uint32_t cur_addr;
@@ -2910,7 +2910,7 @@ mem_invalidate_range(uint32_t start_addr, uint32_t end_addr)
         if (cur_addr < pages_sz) {
             memset(pages[cur_addr].dirty_mask, 0xff, sizeof(pages[cur_addr].dirty_mask));
             if (pages[cur_addr].has_desc_table && !seg_desc_setting_accessed)
-                seg_desc_cache_flush();
+                seg_desc_cache_notify_write(cur_addr, 0U, 0x1000U);
         }
     }
 #endif
