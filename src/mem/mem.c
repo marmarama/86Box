@@ -436,27 +436,27 @@ flushmmucache_cpl(void)
        pages with U/S=1 (and R/W=1 for writes) remain valid across privilege switches. */
     for (int i = 0; i < readlookup_supv_count; i++) {
         int slot = readlookup_supv_slots[i];
-        if (readlookup_is_supv[slot]) {
+        if (readlookup_is_supv[slot] & 1) {
             if (readlookup[slot] != (int) 0xffffffff) {
                 readlookup2[readlookup[slot]]           = LOOKUP_INV;
                 readlookup2[readlookup[slot] | 1048576] = LOOKUP_INV;
                 readlookup[slot]                        = 0xffffffff;
             }
-            readlookup_is_supv[slot] = 0;
         }
+        readlookup_is_supv[slot] = 0;
     }
     readlookup_supv_count = 0;
 
     for (int i = 0; i < writelookup_supv_count; i++) {
         int slot = writelookup_supv_slots[i];
-        if (writelookup_is_supv[slot]) {
+        if (writelookup_is_supv[slot] & 1) {
             if (writelookup[slot] != (int) 0xffffffff) {
                 page_lookup[writelookup[slot]]  = NULL;
                 writelookup2[writelookup[slot]] = LOOKUP_INV;
                 writelookup[slot]               = 0xffffffff;
             }
-            writelookup_is_supv[slot] = 0;
         }
+        writelookup_is_supv[slot] = 0;
     }
     writelookup_supv_count = 0;
     mmu_last_read_vpage    = 0xffffffff;
@@ -874,13 +874,13 @@ static __inline void
 record_write_slot_supv(int slot, uint32_t virt)
 {
     int is_user = !(cr0 >> 31) || (((virt >> 12) == mmu_last_write_vpage) && mmu_last_write_user);
+    /* Bit 0 = currently supervisor, bit 1 = already recorded in *_supv_slots[] since last flush. */
     if (!is_user) {
-        if (!writelookup_is_supv[slot]) {
-            writelookup_is_supv[slot]                  = 1;
+        if (!(writelookup_is_supv[slot] & 2))
             writelookup_supv_slots[writelookup_supv_count++] = (uint16_t) slot;
-        }
+        writelookup_is_supv[slot] = 3;
     } else {
-        writelookup_is_supv[slot] = 0;
+        writelookup_is_supv[slot] &= ~1;
     }
 }
 
@@ -911,12 +911,11 @@ addreadlookup(uint32_t virt, uint32_t phys)
     {
         int is_user = !(cr0 >> 31) || (((virt >> 12) == mmu_last_read_vpage) && mmu_last_read_user);
         if (!is_user) {
-            if (!readlookup_is_supv[cur_rln]) {
-                readlookup_is_supv[cur_rln]                    = 1;
+            if (!(readlookup_is_supv[cur_rln] & 2))
                 readlookup_supv_slots[readlookup_supv_count++] = (uint16_t) cur_rln;
-            }
+            readlookup_is_supv[cur_rln] = 3;
         } else {
-            readlookup_is_supv[cur_rln] = 0;
+            readlookup_is_supv[cur_rln] &= ~1;
         }
     }
     *rln                = (*rln + 1) & (cachesize - 1);
