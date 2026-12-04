@@ -1494,6 +1494,21 @@ codegen_mark_code_present_multibyte(codeblock_t *block, uint32_t start_pc, int l
    If cycles expired, attempts in-JIT replenishment via codegen_handle_jit_event().
    Returns NULL if compilation is required or execution must exit to C dispatcher. */
 static inline int
+codegen_block_page2_valid(const codeblock_t *block)
+{
+    if (!block->page_mask2)
+        return 1;
+    if (!block->dirty_mask2 || (*block->dirty_mask2 & block->page_mask2))
+        return 0;
+    if (!((block->phys ^ block->phys_2) & ~0xfffU))
+        return 1;
+
+    uint32_t addr2 = block->pc + ((block->flags & CODEBLOCK_BYTE_MASK) ? 0x40 : 0x400);
+    uint32_t phys2 = get_phys_noabrt(addr2);
+    return (phys2 != (uint32_t) -1) && !((block->phys_2 ^ phys2) & ~0xfffU);
+}
+
+static inline int
 codegen_block_dispatch_valid(const codeblock_t *block, uint32_t pc, uint32_t phys_addr)
 {
     return block->valid && (block->flags & CODEBLOCK_WAS_RECOMPILED) &&
@@ -1502,9 +1517,7 @@ codegen_block_dispatch_valid(const codeblock_t *block, uint32_t pc, uint32_t phy
            !((block->status ^ cpu_cur_status) & CPU_STATUS_FLAGS) &&
            ((block->status & cpu_cur_status & CPU_STATUS_MASK) == (cpu_cur_status & CPU_STATUS_MASK)) &&
            !(block->page_mask & *block->dirty_mask) &&
-           (!block->page_mask2 ||
-            (block->dirty_mask2 && !(block->page_mask2 & *block->dirty_mask2) &&
-             !((block->phys ^ block->phys_2) & ~0xfff))) &&
+           codegen_block_page2_valid(block) &&
            (!(block->flags & CODEBLOCK_STATIC_TOP) || block->TOP == (cpu_state.TOP & 7));
 }
 
