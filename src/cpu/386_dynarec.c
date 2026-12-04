@@ -1458,9 +1458,10 @@ exec386_dynarec_dyn(void)
 #    ifdef USE_NEW_DYNAREC
         /* If a BYTE_MASK block executes stably outside the dirty
            list, clear stale retry debt so a distant future dirty hit does not
-           trigger premature NO_IMMEDIATES promotion. */
+           trigger premature NO_IMMEDIATES promotion (and NO_IMMEDIATES blocks
+           never carry nonzero dirty_list_recompile_hits into jit_dispatch_stub). */
         if (valid_block && !(block->flags & CODEBLOCK_IN_DIRTY_LIST) && (block->flags & CODEBLOCK_BYTE_MASK)
-            && !(block->flags & CODEBLOCK_NO_IMMEDIATES) && block->dirty_list_recompile_hits) {
+            && block->dirty_list_recompile_hits) {
             block->dirty_list_recompile_hits = 0;
             block->dirty_list_last_epoch     = 0;
         }
@@ -1491,7 +1492,8 @@ exec386_dynarec_dyn(void)
                     block->dirty_list_recompile_hits++;
                     if (block->dirty_list_recompile_hits >= DYNAREC_S03B_NO_IMM_THRESHOLD) {
                         block->flags |= CODEBLOCK_NO_IMMEDIATES;
-                        block->dirty_list_last_epoch = 0;
+                        block->dirty_list_recompile_hits = 0;
+                        block->dirty_list_last_epoch     = 0;
                         codegen_stats.no_imm_promotions++;
                     }
                 }

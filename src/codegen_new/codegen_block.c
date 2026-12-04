@@ -1635,8 +1635,7 @@ codegen_handle_dispatch(void)
         codegen_stats.c_dispatch_hits++;
         if (miss_reason < STUB_MISS_COUNT)
             codegen_stats.stub_miss_c_hit[miss_reason]++;
-        if ((block->flags & CODEBLOCK_BYTE_MASK) && !(block->flags & CODEBLOCK_NO_IMMEDIATES) &&
-            block->dirty_list_recompile_hits) {
+        if ((block->flags & CODEBLOCK_BYTE_MASK) && block->dirty_list_recompile_hits) {
             block->dirty_list_recompile_hits = 0;
             block->dirty_list_last_epoch     = 0;
         }
