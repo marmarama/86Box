@@ -845,7 +845,14 @@ codegen_FADD(codeblock_t *block, uop_t *uop)
     int src_size_b = IREG_GET_SIZE(uop->src_reg_b_real);
 
     if (REG_IS_D(dest_size) && REG_IS_D(src_size_a) && REG_IS_D(src_size_b) && dest_reg == src_reg_a) {
-        host_x86_ADDSD_XREG_XREG(block, dest_reg, src_reg_b);
+        if (block->status & CPU_STATUS_FPU_RC_MASK) {
+            /* Match interpreter DO_FADD non-nearest RC without touching host MXCSR for RC==0. */
+            host_x86_LDMXCSR(block, &cpu_state.new_fp_control);
+            host_x86_ADDSD_XREG_XREG(block, dest_reg, src_reg_b);
+            host_x86_LDMXCSR(block, &cpu_state.old_fp_control);
+        } else {
+            host_x86_ADDSD_XREG_XREG(block, dest_reg, src_reg_b);
+        }
     }
 #    ifdef RECOMPILER_DEBUG
     else

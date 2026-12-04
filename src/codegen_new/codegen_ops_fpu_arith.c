@@ -380,13 +380,23 @@ ropFUCOMPP(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), UNUSED(uin
     return op_pc;
 }
 
+static inline int
+fpu_add_rc_needs_fallback(void)
+{
+#if defined(__x86_64__) || defined(__amd64__) || defined(_M_X64)
+    return 0;
+#else
+    return ((cpu_state.npxc >> 10) & 3) != 0;
+#endif
+}
+
 #define ropF_arith_mem(name, load_uop)                                                         \
     uint32_t ropFADD##name(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode),          \
                            uint32_t fetchdat, uint32_t op_32, uint32_t op_pc)                  \
     {                                                                                          \
         x86seg *target_seg;                                                                    \
                                                                                                \
-        if ((cpu_state.npxc >> 10) & 3)                                                        \
+        if (fpu_add_rc_needs_fallback())                                                       \
             return 0;                                                                          \
         uop_FP_ENTER(ir);                                                                      \
         uop_MOV_IMM(ir, IREG_oldpc, cpu_state.oldpc);                                          \
@@ -533,7 +543,7 @@ ropF_arith_mem(d, uop_MEM_LOAD_DOUBLE)
     {                                                                                          \
         x86seg *target_seg;                                                                    \
                                                                                                \
-        if ((cpu_state.npxc >> 10) & 3)                                                        \
+        if (fpu_add_rc_needs_fallback())                                                       \
             return 0;                                                                          \
         uop_FP_ENTER(ir);                                                                      \
         uop_MOV_IMM(ir, IREG_oldpc, cpu_state.oldpc);                                          \

@@ -41,7 +41,7 @@ shift_common_8(ir_data_t *ir, uint32_t fetchdat, uint32_t op_pc, x86seg *target_
                 break;
 
             case 0x10: /*RCL*/
-                if (count != 1 || dest_reg >= 4)
+                if (count != 1)
                     return 0;
                 uop_CALL_FUNC(ir, jit_flags_rebuild);
                 uop_AND_IMM(ir, IREG_temp1_W, IREG_flags, 1);
@@ -61,7 +61,7 @@ shift_common_8(ir_data_t *ir, uint32_t fetchdat, uint32_t op_pc, x86seg *target_
                 break;
 
             case 0x18: /*RCR*/
-                if (count != 1 || dest_reg >= 4)
+                if (count != 1)
                     return 0;
                 uop_CALL_FUNC(ir, jit_flags_rebuild);
                 uop_AND_IMM(ir, IREG_temp1_W, IREG_flags, 1);

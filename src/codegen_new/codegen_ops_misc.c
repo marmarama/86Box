@@ -842,6 +842,19 @@ ropLAHF(UNUSED(codeblock_t *block), ir_data_t *ir, UNUSED(uint8_t opcode), UNUSE
 }
 
 uint32_t
+ropSETALC(UNUSED(codeblock_t *block), ir_data_t *ir, UNUSED(uint8_t opcode), UNUSED(uint32_t fetchdat), UNUSED(uint32_t op_32), uint32_t op_pc)
+{
+    rebuild_c(ir);
+    uop_MOVZX(ir, IREG_temp0, IREG_flags);
+    uop_AND_IMM(ir, IREG_temp0, IREG_temp0, C_FLAG);
+    uop_MOV_IMM(ir, IREG_temp1, 0);
+    uop_SUB(ir, IREG_temp1, IREG_temp1, IREG_temp0);
+    uop_MOV(ir, IREG_AL, IREG_temp1_B);
+
+    return op_pc;
+}
+
+uint32_t
 ropPREFETCH(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), uint32_t fetchdat, uint32_t op_32, uint32_t op_pc)
 {
     if ((fetchdat & 0xc0) == 0xc0)
