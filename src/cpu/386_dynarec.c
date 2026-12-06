@@ -1065,7 +1065,7 @@ dynarec_link_previous_block(codeblock_t *dst_block, uint32_t prev_block_nr, int 
                16-bit targets already satisfy (pc - _cs) <= 0xffff, whereas masking
                would alias >64 KiB Unreal/0x66-prefix targets onto [0..0xffff]. */
             uint32_t dst_pc = dst_block->pc - dst_block->_cs;
-            if ((src_block->exit_type == BLOCK_EXIT_RET || src_block->links[exit_idx].target_pc == dst_pc) &&
+            if ((codegen_exit_is_ic2(src_block->exit_type) || src_block->links[exit_idx].target_pc == dst_pc) &&
                 !((src_block->status ^ dst_block->status) & (CPU_STATUS_FLAGS | CPU_STATUS_NOTFLATDS | CPU_STATUS_NOTFLATSS)) &&
                 !(src_block->status & ~dst_block->status & (CPU_STATUS_FPU_DISABLED | CPU_STATUS_FPU_UINT64)) &&
                 !(src_block->flags & CODEBLOCK_IN_DIRTY_LIST) &&
@@ -1194,6 +1194,9 @@ exec386_dynarec_compile_block(codeblock_t *block, uint32_t prev_block_nr,
     if ((!cpu_state.abrt || (cpu_state.abrt & ABRT_EXPECTED)) && !new_ne && !x86_was_reset && !cpu_fetch_device) {
         codegen_block_end_recompile(block);
         dynarec_link_previous_block(block, prev_block_nr, prev_exit_idx);
+        codegen_rsb_complete_pending(block);
+    } else {
+        cpu_state.rsb_pending_caller = NULL;
     }
 
     if (x86_was_reset)
@@ -1213,7 +1216,8 @@ exec386_dynarec_compile_block(codeblock_t *block, uint32_t prev_block_nr,
 static DYNAREC_NOINLINE void
 exec386_dynarec_mark_block(const codeblock_t *block, uint32_t phys_addr, uint64_t t_dispatch_start)
 {
-    cpu_state.last_block_nr = 0;
+    cpu_state.last_block_nr      = 0;
+    cpu_state.rsb_pending_caller = NULL;
     uint64_t t_interp_start = 0;
     if (UNLIKELY(codegen_profile_active)) {
         uint64_t t_now = host_rdtsc();
@@ -1534,6 +1538,7 @@ exec386_dynarec_dyn(void)
 #    else
         codegen_stats.exec_dyn_hits++;
         dynarec_link_previous_block(block, prev_block_nr, prev_exit_idx);
+        codegen_rsb_complete_pending(block);
         if (!codegen_dump_is_active() && !codegen_profile_active) {
             block->exec_count++;
         } else {

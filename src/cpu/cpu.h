@@ -466,6 +466,20 @@ typedef struct {
     /* Exact TSC at the moment cpu_state._cycles would reach 0 (tsc + _cycles),
        maintained during JIT slices for lockless inline RDTSC and timer trimming. */
     uint64_t tsc_sync_base;
+
+#define CODEGEN_RSB_SIZE 16
+#define CODEGEN_RSB_MASK (CODEGEN_RSB_SIZE - 1)
+    uint32_t rsb_top;
+    uint32_t rsb_epoch;
+    void    *rsb_pending_caller;
+    uint32_t rsb_pending_seq;
+    uint32_t rsb_pending_pc;
+    struct {
+        uint32_t ret_pc;
+        uint32_t caller_nr;
+        uint32_t caller_seq;
+        uint32_t _pad;
+    } rsb[CODEGEN_RSB_SIZE];
 #endif
 } cpu_state_t;
 

@@ -39,6 +39,13 @@
 #define BLOCK_EXIT_DIRECT_1  1
 #define BLOCK_EXIT_COND_2    2
 #define BLOCK_EXIT_RET       3
+#define BLOCK_EXIT_INDIRECT  4
+
+static inline int
+codegen_exit_is_ic2(uint8_t exit_type)
+{
+    return exit_type == BLOCK_EXIT_RET || exit_type == BLOCK_EXIT_INDIRECT;
+}
 
 enum {
     COND_O   = 0,
@@ -82,10 +89,10 @@ typedef struct codegen_instruction_t {
 extern codegen_instruction_t codegen_instructions[MAX_INSTRUCTION_COUNT];
 
 typedef struct codeblock_link_t {
-    uint32_t  target_pc;          /* Guest PC of target (or BLOCK_PC_INVALID) */
     uint32_t *jmp_disp_ptr;       /* Pointer to 32-bit displacement in host JMP */
     uint32_t *target_pc_imm_ptr;  /* Patched MOV imm32 immediate for BLOCK_EXIT_RET */
     void     *unlinked_target;    /* Pointer to unlinked stub code */
+    uint32_t  target_pc;          /* Guest PC of target (or BLOCK_PC_INVALID) */
     uint32_t  target_block;       /* Block index of target, or BLOCK_INVALID */
     uint32_t  prev_link;          /* Previous in target's incoming link list (encoded) */
     uint32_t  next_link;          /* Next in target's incoming link list (encoded) */
@@ -122,9 +129,11 @@ codeblock_t {
     uint8_t  exit_type;
     uint8_t  exit_cond;
     uint8_t  unroll_count;
+    uint8_t  call_ret_cpl;
     /* Tracks the most recent dirty-list epoch seen by this block so promotion
        can require a dense burst, not stale spaced-out hits. */
     uint16_t dirty_list_last_epoch;
+    uint16_t call_ret_status;
 
     /* Direct block chaining data */
     codeblock_link_t links[CODEBLOCK_MAX_EXITS];
@@ -150,6 +159,10 @@ codeblock_t {
     uint64_t host_tsc_callouts;
     uint32_t compile_seq;
     int32_t  ret_miss_disp_off; /* byte offset from links[1].target_pc_imm_ptr to JNE miss rel32 */
+    void    *call_ret_host;
+    uint32_t call_ret_epoch;
+    uint32_t call_ret_cs;
+    uint32_t gen_seq;
 } codeblock_t;
 
 extern codeblock_t *codeblock;
@@ -572,6 +585,8 @@ extern uint32_t codegen_link_limit;
    effect. Call only from the CPU thread outside a running block. */
 void codegen_link_set_policy(uint32_t mask, uint32_t limit);
 void codegen_route_exit_to_dispatch(codeblock_t *src_block, int exit_idx);
+void codegen_rsb_complete_pending(codeblock_t *dst_block);
+extern void *codegen_ret_rsb_stub;
 
 /* Unpatch every existing link back to its unlinked stub so that control returns
    to the C dispatcher on block exit (called on CR3/TLB flushes via codegen_flush). */

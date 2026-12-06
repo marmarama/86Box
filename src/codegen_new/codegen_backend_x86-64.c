@@ -653,6 +653,109 @@ codegen_backend_init(void)
     host_x86_MOV32_BASE_OFFSET_IMM(block, REG_RBP, last_block_nr_disp, 0);
     host_x86_JMP(block, codegen_exit_rout);
 
+    /* Polymorphic Return-Stack Cache Stub (Shadow RSB):
+       Invoked from BLOCK_EXIT_RET after its 2-slot inline cache misses.
+       EAX = cpu_state.pc, cycles > 0, exit_request == 0, !(pic_int_pending && I_FLAG).
+       Validates top of 16-entry circular RSB ring + caller epoch/seq/CS/CPL/status,
+       and jumps directly to caller->call_ret_host (ret_block->checked_entry_pos).
+       On uncached epoch or mismatch, falls straight through to codegen_dispatch_stub. */
+    codegen_alloc_bytes(block, 2560);
+    codegen_ret_rsb_stub = &block_write_data[block_pos];
+
+    int exit_disp               = (int) offsetof(cpu_state_t, exit_request) - 128;
+    int prof_disp               = (int) offsetof(cpu_state_t, profile_active) - 128;
+    int abrt_disp               = (int) offsetof(cpu_state_t, abrt) - 128;
+    int flags_disp              = (int) offsetof(cpu_state_t, flags) - 128;
+    int int_pending_disp        = (int) offsetof(cpu_state_t, pic_int_pending) - 128;
+    int pc_disp                 = (int) offsetof(cpu_state_t, pc) - 128;
+    int cs_base_disp            = (int) offsetof(cpu_state_t, seg_cs.base) - 128;
+    int cs_acc_disp             = (int) offsetof(cpu_state_t, seg_cs.access) - 128;
+    int cb_disp                 = (int) offsetof(cpu_state_t, jit_codeblock) - 128;
+    int cbhash_disp             = (int) offsetof(cpu_state_t, jit_codeblock_hash) - 128;
+    int ram_disp                = (int) offsetof(cpu_state_t, jit_ram) - 128;
+    int rsb_top_disp            = (int) offsetof(cpu_state_t, rsb_top) - 128;
+    int rsb_epoch_disp          = (int) offsetof(cpu_state_t, rsb_epoch) - 128;
+    int rsb_pending_caller_disp = (int) offsetof(cpu_state_t, rsb_pending_caller) - 128;
+    int rsb_pending_seq_disp    = (int) offsetof(cpu_state_t, rsb_pending_seq) - 128;
+    int rsb_pending_pc_disp     = (int) offsetof(cpu_state_t, rsb_pending_pc) - 128;
+    int rsb_disp                = (int) offsetof(cpu_state_t, rsb) - 128;
+    int rsb_ret_pc_off          = rsb_disp + (int) offsetof(cpu_state_t, rsb[0].ret_pc) - (int) offsetof(cpu_state_t, rsb);
+    int rsb_caller_nr_off       = rsb_disp + (int) offsetof(cpu_state_t, rsb[0].caller_nr) - (int) offsetof(cpu_state_t, rsb);
+    int rsb_caller_seq_off      = rsb_disp + (int) offsetof(cpu_state_t, rsb[0].caller_seq) - (int) offsetof(cpu_state_t, rsb);
+
+    host_x86_CMP8_BASE_OFFSET_IMM(block, REG_RBP, prof_disp, 0);
+    uint32_t *rsb_miss_prof = host_x86_JNZ_long(block);
+    host_x86_CMP8_BASE_OFFSET_IMM(block, REG_RBP, abrt_disp, 0);
+    uint32_t *rsb_miss_abrt = host_x86_JNZ_long(block);
+    host_x86_MOVZX_REG_BASE_OFFSET_32_16(block, REG_ECX, REG_RBP, flags_disp);
+    host_x86_TEST32_REG_IMM(block, REG_ECX, T_FLAG);
+    uint32_t *rsb_miss_tflag = host_x86_JNZ_long(block);
+    host_x86_CMP32_BASE_OFFSET_IMM(block, REG_RBP, last_block_nr_disp, 0);
+    uint32_t *rsb_miss_lbn = host_x86_JNZ_long(block);
+
+    host_x86_MOV32_REG_BASE_OFFSET(block, REG_ECX, REG_RBP, rsb_top_disp);
+    host_x86_AND32_REG_IMM(block, REG_ECX, CODEGEN_RSB_MASK);
+    host_x86_MOV32_REG_REG(block, REG_R8, REG_ECX);
+    host_x86_SHL32_IMM(block, REG_ECX, 4);
+    host_x86_MOV64_REG_REG(block, REG_RSI, REG_RBP);
+    host_x86_ADD64_REG_REG(block, REG_RSI, REG_RCX);
+    host_x86_CMP32_BASE_OFFSET_REG(block, REG_RSI, rsb_ret_pc_off, REG_EAX);
+    uint32_t *rsb_miss_pc = host_x86_JNZ_long(block);
+
+    host_x86_SUB32_REG_IMM(block, REG_R8, 1);
+    host_x86_AND32_REG_IMM(block, REG_R8, CODEGEN_RSB_MASK);
+    host_x86_MOV32_BASE_OFFSET_REG(block, REG_RBP, rsb_top_disp, REG_R8);
+
+    host_x86_MOV32_REG_BASE_OFFSET(block, REG_EDX, REG_RSI, rsb_caller_nr_off);
+    host_x86_SHL32_IMM(block, REG_EDX, 8);
+    host_x86_MOV64_REG_BASE_OFFSET(block, REG_R10, REG_RBP, cb_disp);
+    host_x86_ADD64_REG_REG(block, REG_RDX, REG_R10);
+    host_x86_MOV32_REG_BASE_OFFSET(block, REG_R8, REG_RSI, rsb_caller_seq_off);
+    host_x86_CMP32_BASE_OFFSET_REG(block, REG_RDX, offsetof(codeblock_t, gen_seq), REG_R8);
+    uint32_t *rsb_miss_seq = host_x86_JNZ_long(block);
+    host_x86_CMP32_BASE_OFFSET_IMM(block, REG_RDX, offsetof(codeblock_t, valid), 0);
+    uint32_t *rsb_miss_val = host_x86_JZ_long(block);
+
+    host_x86_MOV32_REG_BASE_OFFSET(block, REG_R9, REG_RBP, rsb_epoch_disp);
+    host_x86_TEST32_REG(block, REG_R9, REG_R9);
+    uint32_t *rsb_miss_ep0 = host_x86_JZ_long(block);
+    host_x86_CMP32_BASE_OFFSET_REG(block, REG_RDX, offsetof(codeblock_t, call_ret_epoch), REG_R9);
+    uint8_t *rsb_need_fill1 = host_x86_JNZ_short(block);
+    host_x86_MOV64_REG_BASE_OFFSET(block, REG_R10, REG_RDX, offsetof(codeblock_t, call_ret_host));
+    host_x86_TEST64_REG(block, REG_R10, REG_R10);
+    uint8_t *rsb_need_fill2 = host_x86_JZ_short(block);
+
+    host_x86_MOV32_REG_BASE_OFFSET(block, REG_ECX, REG_RBP, cs_base_disp);
+    host_x86_CMP32_BASE_OFFSET_REG(block, REG_RDX, offsetof(codeblock_t, call_ret_cs), REG_ECX);
+    uint32_t *rsb_miss_cs = host_x86_JNZ_long(block);
+
+    host_x86_MOVZX_REG_BASE_OFFSET_32_16(block, REG_ECX, REG_RBP, cs_acc_disp);
+    host_x86_SHR32_IMM(block, REG_ECX, 5);
+    host_x86_AND32_REG_IMM(block, REG_ECX, 3);
+    host_x86_MOVZX_REG_BASE_OFFSET_32_8(block, REG_R8, REG_RDX, offsetof(codeblock_t, call_ret_cpl));
+    host_x86_CMP32_REG_REG(block, REG_ECX, REG_R8);
+    uint32_t *rsb_miss_cpl = host_x86_JNZ_long(block);
+
+    host_x86_MOVZX_REG_BASE_OFFSET_32_16(block, REG_ECX, REG_RDX, offsetof(codeblock_t, call_ret_status));
+    dispatch_movzx32_16_global(block, REG_R8, &cpu_cur_status);
+    host_x86_MOV32_REG_REG(block, REG_R9, REG_ECX);
+    host_x86_XOR32_REG_REG(block, REG_ECX, REG_R8);
+    host_x86_TEST32_REG_IMM(block, REG_ECX, CPU_STATUS_FLAGS);
+    uint32_t *rsb_miss_st1 = host_x86_JNZ_long(block);
+    host_x86_AND32_REG_REG(block, REG_R9, REG_R8);
+    host_x86_XOR32_REG_REG(block, REG_R9, REG_R8);
+    host_x86_TEST32_REG_IMM(block, REG_R9, CPU_STATUS_MASK);
+    uint32_t *rsb_miss_st2 = host_x86_JNZ_long(block);
+
+    host_x86_JMP_REG(block, REG_R10);
+
+    uint8_t *rsb_fill_lbl = &block_write_data[block_pos];
+    *rsb_need_fill1 = (uint8_t) ((uintptr_t) rsb_fill_lbl - (uintptr_t) (rsb_need_fill1 + 1));
+    *rsb_need_fill2 = (uint8_t) ((uintptr_t) rsb_fill_lbl - (uintptr_t) (rsb_need_fill2 + 1));
+    host_x86_MOV64_BASE_OFFSET_REG(block, REG_RBP, rsb_pending_caller_disp, REG_RDX);
+    host_x86_MOV32_BASE_OFFSET_REG(block, REG_RBP, rsb_pending_seq_disp, REG_R8);
+    host_x86_MOV32_BASE_OFFSET_REG(block, REG_RBP, rsb_pending_pc_disp, REG_EAX);
+
     /* In-JIT Dispatch Stub (Proposal 2.2 / Phase 8.2):
        Invoked from block exits (unpredicted RET, indirect branches, block epilogue).
        Executes inlined native assembly hash probe on fast path without leaving JIT:
@@ -665,20 +768,19 @@ codegen_backend_init(void)
             page 2 translation & dirty mask when page_mask2 != 0, and integer flags (no FPU / dirty list).
          7. On hit: direct jump to block->data + block->direct_entry_pos.
          8. On miss / event / compile needed: falls back to codegen_handle_dispatch(). */
-    codegen_alloc_bytes(block, 2048);
     codegen_dispatch_stub = &block_write_data[block_pos];
-
-    int exit_disp        = (int) offsetof(cpu_state_t, exit_request) - 128;
-    int prof_disp        = (int) offsetof(cpu_state_t, profile_active) - 128;
-    int abrt_disp        = (int) offsetof(cpu_state_t, abrt) - 128;
-    int flags_disp       = (int) offsetof(cpu_state_t, flags) - 128;
-    int int_pending_disp = (int) offsetof(cpu_state_t, pic_int_pending) - 128;
-    int pc_disp          = (int) offsetof(cpu_state_t, pc) - 128;
-    int cs_base_disp     = (int) offsetof(cpu_state_t, seg_cs.base) - 128;
-    int cs_acc_disp      = (int) offsetof(cpu_state_t, seg_cs.access) - 128;
-    int cb_disp          = (int) offsetof(cpu_state_t, jit_codeblock) - 128;
-    int cbhash_disp      = (int) offsetof(cpu_state_t, jit_codeblock_hash) - 128;
-    int ram_disp         = (int) offsetof(cpu_state_t, jit_ram) - 128;
+    patch_disp32(rsb_miss_prof, codegen_dispatch_stub);
+    patch_disp32(rsb_miss_abrt, codegen_dispatch_stub);
+    patch_disp32(rsb_miss_tflag, codegen_dispatch_stub);
+    patch_disp32(rsb_miss_lbn, codegen_dispatch_stub);
+    patch_disp32(rsb_miss_pc, codegen_dispatch_stub);
+    patch_disp32(rsb_miss_seq, codegen_dispatch_stub);
+    patch_disp32(rsb_miss_val, codegen_dispatch_stub);
+    patch_disp32(rsb_miss_ep0, codegen_dispatch_stub);
+    patch_disp32(rsb_miss_cs, codegen_dispatch_stub);
+    patch_disp32(rsb_miss_cpl, codegen_dispatch_stub);
+    patch_disp32(rsb_miss_st1, codegen_dispatch_stub);
+    patch_disp32(rsb_miss_st2, codegen_dispatch_stub);
 
     /* 1. Cycle & asynchronous event / state checks (halted/end_ins/flush/cwp folded into exit_request) */
     host_x86_CMP32_REG_IMM(block, REG_R14, 0);
@@ -832,7 +934,12 @@ codegen_backend_init(void)
     host_x86_CMP8_BASE_OFFSET_IMM(block, REG_R10, offsetof(codeblock_t, dirty_list_recompile_hits), 0);
     uint32_t *miss_flags1_bm = host_x86_JNZ_long(block);
 
-    /* Fast-path Hit: sync oldcpl and jump directly to block->data[block->direct_entry_pos] */
+    /* Fast-path Hit: populate pending RSB caller if requested, sync oldcpl, jump to block */
+    host_x86_MOV64_REG_BASE_OFFSET(block, REG_R9, REG_RBP, rsb_pending_caller_disp);
+    host_x86_TEST64_REG(block, REG_R9, REG_R9);
+    uint32_t *rsb_fill_cold   = host_x86_JNZ_long(block);
+    uint8_t  *rsb_fill_resume = &block_write_data[block_pos];
+
     host_x86_MOVZX_REG_BASE_OFFSET_32_16(block, REG_ECX, REG_RBP, cs_acc_disp);
     host_x86_SHR32_IMM(block, REG_ECX, 5);
     host_x86_AND32_REG_IMM(block, REG_ECX, 3);
@@ -842,6 +949,22 @@ codegen_backend_init(void)
     host_x86_MOVZX_REG_BASE_OFFSET_32_16(block, REG_ECX, REG_R10, offsetof(codeblock_t, direct_entry_pos));
     host_x86_ADD64_REG_REG(block, REG_RAX, REG_RCX);
     host_x86_JMP_REG(block, REG_RAX);
+
+    patch_disp32(rsb_fill_cold, &block_write_data[block_pos]);
+    host_x86_PUSH(block, REG_R10);
+#ifdef _WIN64
+    host_x86_SUB64_REG_IMM(block, REG_RSP, 0x28);
+    host_x86_MOV64_REG_REG(block, REG_RCX, REG_R10);
+    host_x86_CALL(block, (void *) codegen_rsb_complete_pending);
+    host_x86_ADD64_REG_IMM(block, REG_RSP, 0x28);
+#else
+    host_x86_SUB64_REG_IMM(block, REG_RSP, 0x8);
+    host_x86_MOV64_REG_REG(block, REG_RDI, REG_R10);
+    host_x86_CALL(block, (void *) codegen_rsb_complete_pending);
+    host_x86_ADD64_REG_IMM(block, REG_RSP, 0x8);
+#endif
+    host_x86_POP(block, REG_R10);
+    host_x86_JMP(block, rsb_fill_resume);
 
     /* Out-of-line exit_request classifier (preserves exact STUB_MISS_CWP vs STUB_MISS_EXIT counters) */
     patch_disp32(miss_exit_any, &block_write_data[block_pos]);
@@ -953,6 +1076,22 @@ codegen_backend_init(void)
     uint8_t *dispatch_miss = host_x86_JZ_short(block);
     host_x86_JMP_REG(block, REG_RAX);
 
+    patch_disp32(rsb_fill_cold, &block_write_data[block_pos]);
+    host_x86_PUSH(block, REG_R10);
+#ifdef _WIN64
+    host_x86_SUB64_REG_IMM(block, REG_RSP, 0x28);
+    host_x86_MOV64_REG_REG(block, REG_RCX, REG_R10);
+    host_x86_CALL(block, (void *) codegen_rsb_complete_pending);
+    host_x86_ADD64_REG_IMM(block, REG_RSP, 0x28);
+#else
+    host_x86_SUB64_REG_IMM(block, REG_RSP, 0x8);
+    host_x86_MOV64_REG_REG(block, REG_RDI, REG_R10);
+    host_x86_CALL(block, (void *) codegen_rsb_complete_pending);
+    host_x86_ADD64_REG_IMM(block, REG_RSP, 0x8);
+#endif
+    host_x86_POP(block, REG_R10);
+    host_x86_JMP(block, rsb_fill_resume);
+
     /* Dispatch miss: exit JIT to C dispatcher */
     *dispatch_miss = (uint8_t) ((uintptr_t) &block_write_data[block_pos] - (uintptr_t) (dispatch_miss + 1));
     host_x86_JMP(block, codegen_exit_rout);
@@ -998,7 +1137,8 @@ codegen_backend_init(void)
         codegen_dump_perf_map_symbol((uintptr_t) codegen_de_rout, (uintptr_t) codegen_gpf_rout - (uintptr_t) codegen_de_rout, "jit_de_rout");
         codegen_dump_perf_map_symbol((uintptr_t) codegen_gpf_rout, (uintptr_t) codegen_exit_rout - (uintptr_t) codegen_gpf_rout, "jit_gpf_rout");
         codegen_dump_perf_map_symbol((uintptr_t) codegen_exit_rout, (uintptr_t) codegen_event_stub - (uintptr_t) codegen_exit_rout, "jit_exit_rout");
-        codegen_dump_perf_map_symbol((uintptr_t) codegen_event_stub, (uintptr_t) codegen_dispatch_stub - (uintptr_t) codegen_event_stub, "jit_event_stub");
+        codegen_dump_perf_map_symbol((uintptr_t) codegen_event_stub, (uintptr_t) codegen_ret_rsb_stub - (uintptr_t) codegen_event_stub, "jit_event_stub");
+        codegen_dump_perf_map_symbol((uintptr_t) codegen_ret_rsb_stub, (uintptr_t) codegen_dispatch_stub - (uintptr_t) codegen_ret_rsb_stub, "jit_ret_rsb_stub");
         codegen_dump_perf_map_symbol((uintptr_t) codegen_dispatch_stub, (uintptr_t) codegen_enter_jit - (uintptr_t) codegen_dispatch_stub, "jit_dispatch_stub");
         codegen_dump_perf_map_symbol((uintptr_t) codegen_enter_jit, (uintptr_t) codegen_rebuild_c_rout - (uintptr_t) codegen_enter_jit, "jit_enter_trampoline");
         codegen_dump_perf_map_symbol((uintptr_t) codegen_rebuild_c_rout, (uintptr_t) &block_write_data[block_pos] - (uintptr_t) codegen_rebuild_c_rout, "jit_rebuild_c_rout");

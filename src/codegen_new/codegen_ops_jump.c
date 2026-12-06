@@ -117,6 +117,9 @@ ropCALL_r16(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), UNUSED(ui
     codegen_mark_code_present(block, cs + op_pc, 2);
 
     if (!stack32) {
+#if defined __amd64__ || defined _M_X64
+        uop_RSB_PUSH(ir, ret_addr, block);
+#endif
         block->exit_type          = BLOCK_EXIT_DIRECT_1;
         block->links[0].target_pc = dest_addr;
     }
@@ -138,6 +141,10 @@ ropCALL_r32(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), UNUSED(ui
     uop_MOV_IMM(ir, IREG_pc, dest_addr);
 
     codegen_mark_code_present(block, cs + op_pc, 4);
+#if defined __amd64__ || defined _M_X64
+    if ((msw & 1) && !(cpu_state.eflags & VM_FLAG) && (block->status & CPU_STATUS_USE32))
+        uop_RSB_PUSH(ir, ret_addr, block);
+#endif
     block->exit_type          = BLOCK_EXIT_DIRECT_1;
     block->links[0].target_pc = dest_addr;
     return -1;

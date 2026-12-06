@@ -228,6 +228,8 @@ extern int codegen_flat_ss;
 #define UOP_SETCC (UOP_TYPE_PARAMS_REGS | UOP_TYPE_PARAMS_IMM | 0x75)
 /*UOP_RDTSC - dest_reg = (uint32_t)((tsc_sync_base - (int64_t)src_reg_a) >> (imm * 32))*/
 #define UOP_RDTSC (UOP_TYPE_PARAMS_REGS | UOP_TYPE_PARAMS_IMM | 0x76)
+/*UOP_RSB_PUSH - push (ret_pc = imm, caller_block = p) onto cpu_state.rsb*/
+#define UOP_RSB_PUSH (UOP_TYPE_PARAMS_IMM | UOP_TYPE_PARAMS_POINTER | 0x77)
 
 #define UOP_BF_IMM(lsb, width, is_signed) (((uint32_t)(lsb) & 0xff) | (((uint32_t)(width) & 0xff) << 8) | ((uint32_t)(!!(is_signed)) << 16))
 #define UOP_BF_LSB(imm)                   ((int)((imm) & 0xff))
@@ -1193,6 +1195,7 @@ uop_LOOP_JMP(ir_data_t *ir, int loop_label_uop)
 #define uop_CMOV(ir, dest_reg, src_old, src_new, cond_reg)               uop_gen_reg_dst_src3(UOP_CMOV, ir, dest_reg, src_old, src_new, cond_reg)
 #define uop_SETCC(ir, dest_reg, src_reg_a, src_reg_b, cond)              uop_gen_reg_dst_src2_imm(UOP_SETCC, ir, dest_reg, src_reg_a, src_reg_b, cond)
 #define uop_RDTSC(ir, dest_reg, part)                                    uop_gen_reg_dst_src1_imm(UOP_RDTSC, ir, dest_reg, IREG_cycles, part)
+#define uop_RSB_PUSH(ir, ret_pc, caller_block)                           uop_gen_pointer_imm(UOP_RSB_PUSH, ir, caller_block, ret_pc)
 
 #ifdef DEBUG_EXTRA
 #    define uop_LOG_INSTR(ir, imm) uop_gen_imm(UOP_LOG_INSTR, ir, imm)

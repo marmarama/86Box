@@ -3595,12 +3595,37 @@ codegen_RDTSC(codeblock_t *block, uop_t *uop)
     return 0;
 }
 
+static int
+codegen_RSB_PUSH(codeblock_t *block, uop_t *uop)
+{
+    int      rsb_top_disp = (int) offsetof(cpu_state_t, rsb_top) - 128;
+    int      rsb_disp     = (int) offsetof(cpu_state_t, rsb) - 128;
+    uint32_t caller_nr    = (uint32_t) get_block_nr(block);
+    uint32_t caller_seq   = block->gen_seq;
+
+    codegen_alloc_bytes(block, 64);
+    /* Uses only unallocated scratch REG_RCX and REG_RSI so live guest GPRs are untouched. */
+    host_x86_MOV32_REG_BASE_OFFSET(block, REG_ECX, REG_RBP, rsb_top_disp);
+    host_x86_ADD32_REG_IMM(block, REG_ECX, 1);
+    host_x86_AND32_REG_IMM(block, REG_ECX, CODEGEN_RSB_MASK);
+    host_x86_MOV32_BASE_OFFSET_REG(block, REG_RBP, rsb_top_disp, REG_ECX);
+    host_x86_SHL32_IMM(block, REG_ECX, 4);
+    host_x86_MOV64_REG_REG(block, REG_RSI, REG_RBP);
+    host_x86_ADD64_REG_REG(block, REG_RSI, REG_RCX);
+    host_x86_MOV32_BASE_OFFSET_IMM(block, REG_RSI, rsb_disp + (int) offsetof(cpu_state_t, rsb[0].ret_pc) - (int) offsetof(cpu_state_t, rsb), uop->imm_data);
+    host_x86_MOV32_BASE_OFFSET_IMM(block, REG_RSI, rsb_disp + (int) offsetof(cpu_state_t, rsb[0].caller_nr) - (int) offsetof(cpu_state_t, rsb), caller_nr);
+    host_x86_MOV32_BASE_OFFSET_IMM(block, REG_RSI, rsb_disp + (int) offsetof(cpu_state_t, rsb[0].caller_seq) - (int) offsetof(cpu_state_t, rsb), caller_seq);
+
+    return 0;
+}
+
 const uOpFn uop_handlers[UOP_MAX] = {
     [UOP_CALL_FUNC & UOP_MASK] = codegen_CALL_FUNC,
     [UOP_REBUILD_C & UOP_MASK] = codegen_REBUILD_C,
     [UOP_CMOV & UOP_MASK]      = codegen_CMOV,
     [UOP_SETCC & UOP_MASK]     = codegen_SETCC,
     [UOP_RDTSC & UOP_MASK]     = codegen_RDTSC,
+    [UOP_RSB_PUSH & UOP_MASK]  = codegen_RSB_PUSH,
     [UOP_CALL_FUNC_RESULT &
         UOP_MASK]
     = codegen_CALL_FUNC_RESULT,

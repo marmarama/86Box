@@ -37,6 +37,7 @@
 uint8_t *block_write_data = NULL;
 void    (*codegen_enter_jit)(void *entry_ptr) = NULL;
 void    *codegen_dispatch_stub = NULL;
+void    *codegen_ret_rsb_stub = NULL;
 
 int      codegen_flat_ds;
 int      codegen_flat_ss;
@@ -303,6 +304,15 @@ codegen_flush_code_writes(void)
         codegen_check_flush(&pages[list[i]], 0, 0);
 }
 
+static inline void
+codegen_rsb_bump_epoch(void)
+{
+    if (++cpu_state.rsb_epoch == 0) {
+        cpu_state.rsb_epoch = 1;
+        memset(cpu_state.rsb, 0, sizeof(cpu_state.rsb));
+    }
+}
+
 void
 codegen_reset(void)
 {
@@ -331,6 +341,10 @@ codegen_reset(void)
 
     cpu_state.last_block_nr = 0;
     cpu_state.last_exit_idx = 0;
+    cpu_state.rsb_top       = 0;
+    cpu_state.rsb_epoch     = 1;
+    cpu_state.rsb_pending_caller = NULL;
+    memset(cpu_state.rsb, 0, sizeof(cpu_state.rsb));
     codegen_active_links    = 0;
     codegen_code_write_pending = 0;
     cpu_state.exit_request &= ~EXIT_STATUS_CWP;
@@ -509,6 +523,43 @@ codegen_link_read_env(void)
         pclog("Block linking policy: mask=0x%x limit=%u\n", codegen_link_mask, codegen_link_limit);
 }
 
+void
+codegen_rsb_complete_pending(codeblock_t *dst_block)
+{
+    codeblock_t *caller = (codeblock_t *) cpu_state.rsb_pending_caller;
+    uint32_t     seq    = cpu_state.rsb_pending_seq;
+    uint32_t     ret_pc = cpu_state.rsb_pending_pc;
+
+    cpu_state.rsb_pending_caller = NULL;
+    if (!caller || !dst_block || !caller->valid || caller->gen_seq != seq)
+        return;
+    if (!(dst_block->flags & CODEBLOCK_WAS_RECOMPILED) || !dst_block->data ||
+        (dst_block->flags & CODEBLOCK_IN_DIRTY_LIST))
+        return;
+    if ((dst_block->pc - dst_block->_cs) != ret_pc)
+        return;
+    if (!codegen_link_env_read)
+        codegen_link_read_env();
+    if (!(codegen_link_mask & LINK_RET) || codegen_link_limit)
+        return;
+    int pmode = (dst_block->status & CPU_STATUS_PMODE) && !(dst_block->status & CPU_STATUS_V86);
+    if (!(codegen_link_mask & (pmode ? LINK_PMODE : LINK_REAL)))
+        return;
+    if ((codegen_link_mask & LINK_NO_FPU) && (dst_block->flags & CODEBLOCK_HAS_FPU))
+        return;
+    if ((dst_block->page_mask2 != 0) &&
+        (!(dst_block->flags & CODEBLOCK_BYTE_MASK) || !dst_block->dirty_mask2 ||
+         (dst_block->phys_2 == (uint32_t) -1) ||
+         ((dst_block->phys ^ dst_block->phys_2) & ~0xfffu)))
+        return;
+
+    caller->call_ret_host   = &dst_block->data[dst_block->checked_entry_pos];
+    caller->call_ret_cs     = dst_block->_cs;
+    caller->call_ret_status = dst_block->status;
+    caller->call_ret_cpl    = (uint8_t) ((cpu_state.seg_cs.access >> 5) & 3);
+    caller->call_ret_epoch  = cpu_state.rsb_epoch;
+}
+
 _Static_assert(BLOCK_SIZE <= (1u << 30), "link ID encoding requires BLOCK_SIZE <= 2^30");
 
 /* Returns non-zero if the policy permits linking this exit to dst_block. */
@@ -519,7 +570,7 @@ codegen_link_allowed(const codeblock_t *src_block, const codeblock_t *dst_block)
     uint32_t kind;
     int      pmode;
 
-    if (src_block->exit_type == BLOCK_EXIT_DIRECT_1)
+    if (src_block->exit_type == BLOCK_EXIT_DIRECT_1 || src_block->exit_type == BLOCK_EXIT_INDIRECT)
         kind = LINK_JMP;
     else if (src_block->exit_type == BLOCK_EXIT_RET)
         kind = LINK_RET;
@@ -599,7 +650,7 @@ patch_link_ret_pc(codeblock_link_t *link, uint32_t target_pc)
 static inline void
 patch_ret_miss_target(codeblock_t *block)
 {
-    if (!block || block->exit_type != BLOCK_EXIT_RET || !block->ret_miss_disp_off ||
+    if (!block || !codegen_exit_is_ic2(block->exit_type) || !block->ret_miss_disp_off ||
         !block->links[1].target_pc_imm_ptr)
         return;
 
@@ -609,6 +660,9 @@ patch_ret_miss_target(codeblock_t *block)
         target = block->links[0].unlinked_target;
     else if (block->links[1].target_block == BLOCK_INVALID && block->links[1].unlinked_target)
         target = block->links[1].unlinked_target;
+    else if (block->exit_type == BLOCK_EXIT_RET && (codegen_link_mask & LINK_RET) &&
+             !codegen_link_limit && codegen_ret_rsb_stub)
+        target = codegen_ret_rsb_stub;
     else if (codegen_dispatch_stub)
         target = codegen_dispatch_stub;
     else if (block->links[1].unlinked_target)
@@ -640,6 +694,8 @@ codegen_unpatch_all_links(void)
     assert(counted_links == codegen_active_links);
 #endif
 
+    codegen_rsb_bump_epoch();
+
     if (codegen_active_links == 0)
         return;
 
@@ -656,12 +712,12 @@ codegen_unpatch_all_links(void)
             if (link->jmp_disp_ptr && link->unlinked_target)
                 patch_jmp_disp(link->jmp_disp_ptr, link->unlinked_target);
             link->target_block = BLOCK_INVALID;
-            if (block->exit_type == BLOCK_EXIT_RET)
+            if (codegen_exit_is_ic2(block->exit_type))
                 patch_link_ret_pc(link, BLOCK_PC_INVALID);
             link->prev_link    = LINK_NONE;
             link->next_link    = LINK_NONE;
         }
-        if (block->exit_type == BLOCK_EXIT_RET)
+        if (codegen_exit_is_ic2(block->exit_type))
             patch_ret_miss_target(block);
         block->first_incoming_link = LINK_NONE;
     }
@@ -694,14 +750,19 @@ codegen_route_exit_to_dispatch(codeblock_t *src_block, int exit_idx)
     if (codegen_link_limit && codegen_link_count >= codegen_link_limit)
         return;
 
-    if (src_block->exit_type == BLOCK_EXIT_RET) {
-        if (!(codegen_link_mask & LINK_RET) || exit_idx != 1 || !src_block->ret_miss_disp_off ||
+    if (codegen_exit_is_ic2(src_block->exit_type)) {
+        uint32_t kind = (src_block->exit_type == BLOCK_EXIT_RET) ? LINK_RET : LINK_JMP;
+        if (!(codegen_link_mask & kind) || !src_block->ret_miss_disp_off ||
             !src_block->links[1].target_pc_imm_ptr)
             return;
+        const void *miss_stub = (src_block->exit_type == BLOCK_EXIT_RET &&
+                                 !codegen_link_limit && codegen_ret_rsb_stub)
+                                    ? codegen_ret_rsb_stub
+                                    : codegen_dispatch_stub;
         uint32_t *miss_disp = (uint32_t *) ((uint8_t *) src_block->links[1].target_pc_imm_ptr + src_block->ret_miss_disp_off);
-        intptr_t  delta     = (intptr_t) ((const uint8_t *) codegen_dispatch_stub - ((const uint8_t *) miss_disp + 4));
+        intptr_t  delta     = (intptr_t) ((const uint8_t *) miss_stub - ((const uint8_t *) miss_disp + 4));
         if (delta >= INT32_MIN && delta <= INT32_MAX)
-            patch_jmp_disp(miss_disp, codegen_dispatch_stub);
+            patch_jmp_disp(miss_disp, miss_stub);
         return;
     }
 
@@ -779,7 +840,7 @@ codegen_link_exit(codeblock_t *src_block, int exit_idx, codeblock_t *dst_block)
     /* Record target block. */
     uint32_t src_block_nr = get_block_nr(src_block);
     link->target_block = get_block_nr(dst_block);
-    if (src_block->exit_type == BLOCK_EXIT_RET) {
+    if (codegen_exit_is_ic2(src_block->exit_type)) {
         uint32_t ret_pc = dst_block->pc - dst_block->_cs;
         patch_link_ret_pc(link, ret_pc);
         patch_ret_miss_target(src_block);
@@ -807,6 +868,10 @@ codegen_unlink_block(codeblock_t *block)
     if (cpu_state.last_block_nr == get_block_nr(block))
         cpu_state.last_block_nr = 0;
 
+    codegen_rsb_bump_epoch();
+    block->call_ret_host  = NULL;
+    block->call_ret_epoch = 0;
+
     /* 1. Unpatch all incoming links pointing to this block back to their unlinked targets. */
     while (block->first_incoming_link != LINK_NONE) {
         uint32_t link_id = block->first_incoming_link;
@@ -820,7 +885,7 @@ codegen_unlink_block(codeblock_t *block)
             patch_jmp_disp(link->jmp_disp_ptr, link->unlinked_target);
         }
         link->target_block = BLOCK_INVALID;
-        if (pred_block->exit_type == BLOCK_EXIT_RET) {
+        if (codegen_exit_is_ic2(pred_block->exit_type)) {
             patch_link_ret_pc(link, BLOCK_PC_INVALID);
             patch_ret_miss_target(pred_block);
         }
@@ -1113,6 +1178,14 @@ codegen_block_start_recompile(codeblock_t *block)
     block->host_tsc_total    = 0;
     block->host_tsc_callouts = 0;
     block->compile_seq       = 0;
+    block->call_ret_host     = NULL;
+    block->call_ret_epoch    = 0;
+    {
+        static uint32_t codegen_gen_seq_counter = 0;
+        if (++codegen_gen_seq_counter == 0)
+            codegen_gen_seq_counter = 1;
+        block->gen_seq = codegen_gen_seq_counter;
+    }
     codegen_ss_loaded        = 0;
 
     if (block->head_mem_block) {
@@ -1361,6 +1434,8 @@ codegen_block_end_recompile(codeblock_t *block)
         uop_EXIT_BLOCK(ir_data, 0, block->links[0].target_pc);
     } else if (block->exit_type == BLOCK_EXIT_RET) {
         uop_EXIT_BLOCK_RET(ir_data, 0);
+    } else if (block->exit_type == BLOCK_EXIT_INDIRECT) {
+        uop_EXIT_BLOCK_RET(ir_data, 1);
     } else if (block->exit_type == BLOCK_EXIT_COND_2) {
         int jump_false = -1;
         int jump_false_extra = -1;
@@ -1435,7 +1510,7 @@ codegen_block_end_recompile(codeblock_t *block)
 void
 codegen_flush(void)
 {
-    return;
+    codegen_rsb_bump_epoch();
 }
 
 void
@@ -1538,6 +1613,7 @@ codegen_handle_dispatch(void)
     if (cpu_state._cycles <= 0 || cpu_state.exit_request ||
         ((cpu_state.flags & I_FLAG) && pic.int_pending && !cpu_end_block_after_ins)) {
         if (!codegen_handle_jit_event()) {
+            cpu_state.rsb_pending_caller = NULL;
             codegen_stats.c_dispatch_miss_event++;
             codegen_stats.c_dispatch_misses++;
             return NULL; /* Exit JIT to C dispatcher */
@@ -1551,6 +1627,7 @@ codegen_handle_dispatch(void)
 
     if (UNLIKELY(cpu_state.abrt || cpu_state.exit_request || cpu_is_halted ||
                  cpu_flush_pending || cpu_end_block_after_ins || !is_dynarec_active())) {
+        cpu_state.rsb_pending_caller = NULL;
         codegen_stats.c_dispatch_miss_state++;
         codegen_stats.c_dispatch_misses++;
         if (codegen_profile_active) {
@@ -1576,6 +1653,7 @@ codegen_handle_dispatch(void)
             uint64_t pa64 = mmutranslate_read_noabrt_accessed(pc);
             if (pa64 > 0xffffffffULL) {
                 cpu_state.last_block_nr = prev_block_nr;
+                cpu_state.rsb_pending_caller = NULL;
                 codegen_stats.c_dispatch_miss_tlb++;
                 codegen_stats.c_dispatch_misses++;
                 if (codegen_profile_active) {
@@ -1599,6 +1677,7 @@ codegen_handle_dispatch(void)
 
     /* Check device memory execution fallback */
     if (UNLIKELY(_mem_exec[phys_addr >> MEM_GRANULARITY_BITS] == NULL)) {
+        cpu_state.rsb_pending_caller = NULL;
         codegen_stats.c_dispatch_miss_dev_mem++;
         codegen_stats.c_dispatch_misses++;
         if (codegen_profile_active) {
@@ -1642,6 +1721,7 @@ codegen_handle_dispatch(void)
         if (prev_block_nr) {
             dynarec_link_previous_block(block, prev_block_nr, prev_exit_idx);
         }
+        codegen_rsb_complete_pending(block);
         if (!codegen_dump_is_active() && !codegen_profile_active) {
             block->exec_count++;
         } else if (codegen_profile_active) {
