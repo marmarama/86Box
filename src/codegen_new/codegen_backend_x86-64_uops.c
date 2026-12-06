@@ -164,8 +164,8 @@ codegen_MULUH(codeblock_t *block, uop_t *uop)
 #    endif
 
     host_x86_MOV32_REG_REG(block, REG_ECX, src_reg_a);
-    host_x86_MOV32_REG_REG(block, REG_R8, src_reg_b);
-    host_x86_IMUL64_REG_REG(block, REG_RCX, REG_R8);
+    host_x86_MOV32_REG_REG(block, REG_ESI, src_reg_b);
+    host_x86_IMUL64_REG_REG(block, REG_RCX, REG_RSI);
     host_x86_SHR64_IMM(block, REG_RCX, 32);
     host_x86_MOV32_REG_REG(block, dest_reg, REG_ECX);
     return 0;
@@ -187,8 +187,8 @@ codegen_MULSH(codeblock_t *block, uop_t *uop)
 #    endif
 
     host_x86_MOVSXD_REG64_REG32(block, REG_RCX, src_reg_a);
-    host_x86_MOVSXD_REG64_REG32(block, REG_R8, src_reg_b);
-    host_x86_IMUL64_REG_REG(block, REG_RCX, REG_R8);
+    host_x86_MOVSXD_REG64_REG32(block, REG_RSI, src_reg_b);
+    host_x86_IMUL64_REG_REG(block, REG_RCX, REG_RSI);
     host_x86_SHR64_IMM(block, REG_RCX, 32);
     host_x86_MOV32_REG_REG(block, dest_reg, REG_ECX);
     return 0;
@@ -217,28 +217,28 @@ codegen_IDIV(codeblock_t *block, uop_t *uop)
         host_x86_TEST32_REG(block, REG_ECX, REG_ECX);
         host_x86_JZ(block, codegen_de_rout);
 
-        host_x86_MOV32_REG_REG(block, REG_R8, src_reg_a);
+        host_x86_MOV32_REG_REG(block, REG_ESI, src_reg_a);
         host_x86_PUSH(block, REG_RAX);
         host_x86_PUSH(block, REG_RDX);
-        host_x86_MOV32_REG_REG(block, REG_EAX, REG_R8);
+        host_x86_MOV32_REG_REG(block, REG_EAX, REG_ESI);
         host_x86_CDQ(block);
         host_x86_IDIV32_REG(block, REG_ECX);
-        host_x86_MOV32_REG_REG(block, REG_R8, REG_EAX);
-        host_x86_MOV32_REG_REG(block, REG_R9, REG_EDX);
+        host_x86_MOV32_REG_REG(block, REG_ESI, REG_EAX);
+        host_x86_MOV32_REG_REG(block, REG_EDI, REG_EDX);
         host_x86_POP(block, REG_RDX);
         host_x86_POP(block, REG_RAX);
 
-        host_x86_MOV32_REG_REG(block, REG_ECX, REG_R8);
+        host_x86_MOV32_REG_REG(block, REG_ECX, REG_ESI);
         host_x86_SHL32_IMM(block, REG_ECX, 24);
         host_x86_SAR32_IMM(block, REG_ECX, 24);
-        host_x86_CMP32_REG_REG(block, REG_R8, REG_ECX);
+        host_x86_CMP32_REG_REG(block, REG_ESI, REG_ECX);
         host_x86_JNZ(block, codegen_de_rout);
 
-        host_x86_AND32_REG_IMM(block, REG_R8, 0xff);
-        host_x86_AND32_REG_IMM(block, REG_R9, 0xff);
-        host_x86_SHL32_IMM(block, REG_R9, 8);
-        host_x86_OR32_REG_REG(block, REG_R8, REG_R9);
-        host_x86_MOV32_REG_REG(block, dest_reg, REG_R8);
+        host_x86_AND32_REG_IMM(block, REG_ESI, 0xff);
+        host_x86_AND32_REG_IMM(block, REG_EDI, 0xff);
+        host_x86_SHL32_IMM(block, REG_EDI, 8);
+        host_x86_OR32_REG_REG(block, REG_ESI, REG_EDI);
+        host_x86_MOV32_REG_REG(block, dest_reg, REG_ESI);
         return 0;
     }
 
@@ -247,26 +247,26 @@ codegen_IDIV(codeblock_t *block, uop_t *uop)
         host_x86_TEST64_REG(block, REG_RCX, REG_RCX);
         host_x86_JZ(block, codegen_de_rout);
 
-        host_x86_MOV32_REG_REG(block, REG_R8, src_reg_b);
-        host_x86_SHL32_IMM(block, REG_R8, 16);
+        host_x86_MOV32_REG_REG(block, REG_EDI, src_reg_b);
+        host_x86_SHL32_IMM(block, REG_EDI, 16);
         host_x86_MOVZX_REG_32_16(block, REG_ESI, src_reg_a);
-        host_x86_OR32_REG_REG(block, REG_R8, REG_ESI);
-        host_x86_MOVSXD_REG64_REG32(block, REG_R8, REG_R8);
+        host_x86_OR32_REG_REG(block, REG_EDI, REG_ESI);
+        host_x86_MOVSXD_REG64_REG32(block, REG_RDI, REG_EDI);
 
         host_x86_PUSH(block, REG_RAX);
         host_x86_PUSH(block, REG_RDX);
-        host_x86_MOV64_REG_REG(block, REG_RAX, REG_R8);
+        host_x86_MOV64_REG_REG(block, REG_RAX, REG_RDI);
         host_x86_CQO(block);
         host_x86_IDIV64_REG(block, REG_RCX);
-        host_x86_MOV64_REG_REG(block, REG_R8, REG_RAX);
+        host_x86_MOV64_REG_REG(block, REG_RDI, REG_RAX);
         host_x86_POP(block, REG_RDX);
         host_x86_POP(block, REG_RAX);
 
-        host_x86_MOVSX_REG_64_16(block, REG_RCX, REG_R8);
-        host_x86_CMP64_REG_REG(block, REG_R8, REG_RCX);
+        host_x86_MOVSX_REG_64_16(block, REG_RCX, REG_RDI);
+        host_x86_CMP64_REG_REG(block, REG_RDI, REG_RCX);
         host_x86_JNZ(block, codegen_de_rout);
 
-        host_x86_MOVZX_REG_32_16(block, dest_reg, REG_R8);
+        host_x86_MOVZX_REG_32_16(block, dest_reg, REG_EDI);
         return 0;
     }
 
@@ -275,29 +275,29 @@ codegen_IDIV(codeblock_t *block, uop_t *uop)
         host_x86_TEST64_REG(block, REG_RCX, REG_RCX);
         host_x86_JZ(block, codegen_de_rout);
 
-        host_x86_MOV32_REG_REG(block, REG_R8, src_reg_b);
-        host_x86_SHL64_IMM(block, REG_R8, 32);
+        host_x86_MOV32_REG_REG(block, REG_EDI, src_reg_b);
+        host_x86_SHL64_IMM(block, REG_RDI, 32);
         host_x86_MOV32_REG_REG(block, REG_ESI, src_reg_a);
-        host_x86_OR64_REG_REG(block, REG_R8, REG_ESI);
+        host_x86_OR64_REG_REG(block, REG_RDI, REG_RSI);
 
-        host_x86_MOV64_REG_IMM(block, REG_R9, 0x8000000000000000ULL);
-        host_x86_CMP64_REG_REG(block, REG_R8, REG_R9);
+        host_x86_MOV64_REG_IMM(block, REG_RSI, 0x8000000000000000ULL);
+        host_x86_CMP64_REG_REG(block, REG_RDI, REG_RSI);
         host_x86_JZ(block, codegen_de_rout);
 
         host_x86_PUSH(block, REG_RAX);
         host_x86_PUSH(block, REG_RDX);
-        host_x86_MOV64_REG_REG(block, REG_RAX, REG_R8);
+        host_x86_MOV64_REG_REG(block, REG_RAX, REG_RDI);
         host_x86_CQO(block);
         host_x86_IDIV64_REG(block, REG_RCX);
-        host_x86_MOV64_REG_REG(block, REG_R8, REG_RAX);
+        host_x86_MOV64_REG_REG(block, REG_RDI, REG_RAX);
         host_x86_POP(block, REG_RDX);
         host_x86_POP(block, REG_RAX);
 
-        host_x86_MOVSXD_REG64_REG32(block, REG_RCX, REG_R8);
-        host_x86_CMP64_REG_REG(block, REG_R8, REG_RCX);
+        host_x86_MOVSXD_REG64_REG32(block, REG_RCX, REG_EDI);
+        host_x86_CMP64_REG_REG(block, REG_RDI, REG_RCX);
         host_x86_JNZ(block, codegen_de_rout);
 
-        host_x86_MOV32_REG_REG(block, dest_reg, REG_R8);
+        host_x86_MOV32_REG_REG(block, dest_reg, REG_EDI);
         return 0;
     }
 
@@ -805,14 +805,14 @@ emit_fcom_flags(codeblock_t *block, int dest_reg, int src_reg_a, int src_reg_b)
        without LAHF partial-register stalls or EAX save/restore dependencies. */
     host_x86_XOR32_REG_REG(block, dest_reg, dest_reg);
     host_x86_XOR32_REG_REG(block, REG_ECX, REG_ECX);
-    host_x86_XOR32_REG_REG(block, REG_R8, REG_R8);
+    host_x86_XOR32_REG_REG(block, REG_ESI, REG_ESI);
     host_x86_COMISD_XREG_XREG(block, src_reg_a, src_reg_b);
     host_x86_SETcc_REG(block, COND_B, dest_reg);
     host_x86_SETcc_REG(block, COND_P, REG_ECX);
-    host_x86_SETcc_REG(block, COND_E, REG_R8);
+    host_x86_SETcc_REG(block, COND_E, REG_ESI);
     host_x86_LEA_REG_REG_SHIFT(block, dest_reg, dest_reg, REG_ECX, 2);
-    host_x86_SHL32_IMM(block, REG_R8, 6);
-    host_x86_OR32_REG_REG(block, dest_reg, REG_R8);
+    host_x86_SHL32_IMM(block, REG_ESI, 6);
+    host_x86_OR32_REG_REG(block, dest_reg, REG_ESI);
     host_x86_SHL32_IMM(block, dest_reg, 8);
 }
 static int
@@ -1277,12 +1277,15 @@ typedef struct mem_cold_flush_t {
 } mem_cold_flush_t;
 
 typedef struct mem_slowpath_stub_t {
-    uint8_t          is_load;     /* 1 for load, 0 for store */
-    uint8_t          flush_count; /* deferred cpu_state flushes for this barrier */
+    uint8_t          is_load;       /* 1 for load, 0 for store */
+    uint8_t          is_imm;        /* 1 for immediate integer store */
+    uint8_t          flush_count;   /* deferred cpu_state flushes for this barrier */
     uint16_t         live_xmm_mask; /* caller-saved XMM1..15 live across the slowpath call */
-    int              mem_kind;    /* MEM_OP_* */
-    int              dest_reg;    /* destination host reg (load) or src XMM reg (double/qword store) */
-    uint32_t         oldpc;       /* guest instruction PC for fault materialization */
+    uint16_t         live_gpr_mask; /* caller-saved GPRs (RAX,RDX,R8..R11) live across the slowpath call */
+    int              mem_kind;      /* MEM_OP_* */
+    int              dest_reg;      /* destination host reg (load) or src reg (store) */
+    uint32_t         imm_val;       /* immediate value when is_imm != 0 */
+    uint32_t         oldpc;         /* guest instruction PC for fault materialization */
     uint32_t        *branch_offset;
     uint8_t         *resume_target;
     mem_cold_flush_t flushes[MAX_MEM_COLD_FLUSHES];
@@ -1322,6 +1325,7 @@ codegen_mem_slowpath_reset(void)
 
 static void
 codegen_mem_record_slowpath(uint8_t is_load, int dest_reg, int mem_kind,
+                            uint8_t is_imm, uint32_t imm_val,
                             uint32_t oldpc, uint32_t *branch_offset,
                             uint8_t *resume_target)
 {
@@ -1331,13 +1335,21 @@ codegen_mem_record_slowpath(uint8_t is_load, int dest_reg, int mem_kind,
 
     mem_slowpath_stub_t *stub = &mem_slowpath_stubs[mem_slowpath_count++];
     uint16_t live_xmm_mask = codegen_reg_get_live_xmm_mask();
-    if (is_load && mem_kind >= MEM_OP_Q && dest_reg >= 1 && dest_reg <= 15)
-        live_xmm_mask &= (uint16_t) ~(1u << dest_reg);
+    uint16_t live_gpr_mask = codegen_reg_get_live_gpr_mask();
+    if (is_load) {
+        if (mem_kind >= MEM_OP_Q && dest_reg >= 1 && dest_reg <= 15)
+            live_xmm_mask &= (uint16_t) ~(1u << dest_reg);
+        else if (mem_kind < MEM_OP_Q && dest_reg >= 0 && dest_reg <= 15)
+            live_gpr_mask &= (uint16_t) ~(1u << dest_reg);
+    }
 
     stub->is_load           = is_load;
+    stub->is_imm            = is_imm;
     stub->live_xmm_mask     = live_xmm_mask;
-    stub->dest_reg          = dest_reg;
+    stub->live_gpr_mask     = live_gpr_mask;
     stub->mem_kind          = mem_kind;
+    stub->dest_reg          = dest_reg;
+    stub->imm_val           = imm_val;
     stub->oldpc             = oldpc;
     stub->branch_offset     = branch_offset;
     stub->resume_target     = resume_target;
@@ -1352,18 +1364,33 @@ static void codegen_mem_emit_cold_flushes(codeblock_t *block, const mem_slowpath
 void
 codegen_mem_emit_slowpaths(codeblock_t *block)
 {
+    static const int volatile_gprs[6] = { REG_RAX, REG_RDX, REG_R8, REG_R9, REG_R10, REG_R11 };
+
     for (int i = 0; i < mem_slowpath_count; i++) {
         mem_slowpath_stub_t *stub          = &mem_slowpath_stubs[i];
         uint16_t             live_xmm_mask = stub->live_xmm_mask;
+        uint16_t             live_gpr_mask = stub->live_gpr_mask;
+        int                  gpr_regs[6];
+        int                  n_gpr = 0;
         int                  xmm_regs[15];
         int                  n_xmm = 0;
 
+        for (int g = 0; g < 6; g++) {
+            int r = volatile_gprs[g];
+            if (live_gpr_mask & (1u << r))
+                gpr_regs[n_gpr++] = r;
+        }
         for (int r = 1; r <= 15; r++) {
             if (live_xmm_mask & (1u << r))
                 xmm_regs[n_xmm++] = r;
         }
 
-        codegen_alloc_bytes(block, 104 + (int) stub->flush_count * 24 + (n_xmm ? (16 + n_xmm * 20) : 0));
+        int gpr_bytes  = ((n_gpr * 8) + 15) & ~15;
+        int save_bytes = gpr_bytes + n_xmm * 16;
+
+        codegen_alloc_bytes(block, 128 + (int) stub->flush_count * 24 +
+                            (n_gpr ? (16 + n_gpr * 14) : 0) +
+                            (n_xmm ? (16 + n_xmm * 20) : 0));
 
         uint8_t *stub_target = &block_write_data[block_pos];
         patch_disp32(stub->branch_offset, stub_target);
@@ -1373,15 +1400,24 @@ codegen_mem_emit_slowpaths(codeblock_t *block)
         int oldpc_disp = (int) offsetof(cpu_state_t, oldpc) - 128;
         host_x86_MOV32_BASE_OFFSET_IMM(block, REG_RBP, oldpc_disp, stub->oldpc);
 
-        if (!stub->is_load && (stub->mem_kind == MEM_OP_DOUBLE || stub->mem_kind == MEM_OP_Q)) {
-            if (stub->dest_reg != REG_XMM_TEMP)
-                host_x86_MOVQ_XREG_XREG(block, REG_XMM_TEMP, stub->dest_reg);
+        if (!stub->is_load) {
+            if (stub->mem_kind <= MEM_OP_L) {
+                if (stub->is_imm)
+                    host_x86_MOV32_REG_IMM(block, REG_ECX, stub->imm_val);
+                else
+                    host_x86_MOV32_REG_REG(block, REG_ECX, stub->dest_reg);
+            } else if (stub->mem_kind == MEM_OP_DOUBLE || stub->mem_kind == MEM_OP_Q) {
+                if (stub->dest_reg != REG_XMM_TEMP)
+                    host_x86_MOVQ_XREG_XREG(block, REG_XMM_TEMP, stub->dest_reg);
+            }
         }
 
-        if (n_xmm > 0) {
-            host_x86_SUB64_REG_IMM(block, REG_RSP, n_xmm * 16);
+        if (save_bytes > 0) {
+            host_x86_SUB64_REG_IMM(block, REG_RSP, save_bytes);
+            for (int g = 0; g < n_gpr; g++)
+                host_x86_MOV64_BASE_OFFSET_REG(block, REG_RSP, g * 8, gpr_regs[g]);
             for (int x = 0; x < n_xmm; x++)
-                host_x86_MOVDQU_BASE_OFFSET_XREG(block, REG_RSP, x * 16, xmm_regs[x]);
+                host_x86_MOVDQU_BASE_OFFSET_XREG(block, REG_RSP, gpr_bytes + x * 16, xmm_regs[x]);
         }
 
         if (stub->is_load) {
@@ -1428,12 +1464,14 @@ codegen_mem_emit_slowpaths(codeblock_t *block)
             }
         }
 
-        /* Restore live XMMs and RSP before abrt check so codegen_exit_rout
+        /* Restore live GPRs/XMMs and RSP before abrt check so codegen_exit_rout
            unwinds the unmodified block stack frame cleanly on faults. */
-        if (n_xmm > 0) {
+        if (save_bytes > 0) {
+            for (int g = 0; g < n_gpr; g++)
+                host_x86_MOV64_REG_BASE_OFFSET(block, gpr_regs[g], REG_RSP, g * 8);
             for (int x = 0; x < n_xmm; x++)
-                host_x86_MOVDQU_XREG_BASE_OFFSET(block, xmm_regs[x], REG_RSP, x * 16);
-            host_x86_ADD64_REG_IMM(block, REG_RSP, n_xmm * 16);
+                host_x86_MOVDQU_XREG_BASE_OFFSET(block, xmm_regs[x], REG_RSP, gpr_bytes + x * 16);
+            host_x86_ADD64_REG_IMM(block, REG_RSP, save_bytes);
         }
 
         host_x86_TEST32_REG(block, REG_ESI, REG_ESI);
@@ -1482,8 +1520,8 @@ codegen_mem_emit_tlb_lookup_and_check(codeblock_t *block, int is_load, int mem_k
         if (write_offset >= INT32_MIN && write_offset <= INT32_MAX) {
             host_x86_MOV64_REG_BASE_INDEX_SHIFT_OFFSET(block, REG_RDI, REG_R12, REG_RDI, 3, (int32_t) write_offset);
         } else {
-            host_x86_MOV64_REG_IMM(block, REG_R8, (uint64_t) (uintptr_t) writelookup2);
-            host_x86_MOV64_REG_BASE_INDEX_SHIFT(block, REG_RDI, REG_R8, REG_RDI, 3);
+            host_x86_MOV64_REG_IMM(block, cross_reg, (uint64_t) (uintptr_t) writelookup2);
+            host_x86_MOV64_REG_BASE_INDEX_SHIFT(block, REG_RDI, cross_reg, REG_RDI, 3);
         }
     }
 
@@ -1529,7 +1567,7 @@ codegen_mem_load_fastpath(codeblock_t *block, uop_t *uop, int dest_reg, int mem_
     }
 
     uint8_t *resume_target = &block_write_data[block_pos];
-    codegen_mem_record_slowpath(1, dest_reg, mem_kind, uop->pc, branch_offset, resume_target);
+    codegen_mem_record_slowpath(1, dest_reg, mem_kind, 0, 0, uop->pc, branch_offset, resume_target);
 }
 
 static inline void
@@ -1617,37 +1655,47 @@ codegen_MEM_LOAD_DOUBLE(codeblock_t *block, uop_t *uop)
 }
 
 static void
-codegen_mem_store_fastpath(codeblock_t *block, uop_t *uop, int mem_kind, int src_xmm_reg)
+codegen_mem_store_fastpath(codeblock_t *block, uop_t *uop, int mem_kind,
+                           int src_reg, uint8_t is_imm, uint32_t imm_val)
 {
     uint32_t *branch_offset;
-    int       cross_reg = (mem_kind >= MEM_OP_Q) ? REG_ECX : REG_R8;
 
     /* Ensure entire inlined store sequence fits contiguously in the current block */
-    codegen_alloc_bytes(block, 80);
+    codegen_alloc_bytes(block, 96);
 
-    branch_offset = codegen_mem_emit_tlb_lookup_and_check(block, 0, mem_kind, cross_reg);
+    branch_offset = codegen_mem_emit_tlb_lookup_and_check(block, 0, mem_kind, REG_ECX);
+
+    if (is_imm) {
+        if (mem_kind == MEM_OP_B)
+            host_x86_MOV8_REG_IMM(block, REG_ECX, (uint8_t) imm_val);
+        else if (mem_kind == MEM_OP_W)
+            host_x86_MOV16_REG_IMM(block, REG_ECX, (uint16_t) imm_val);
+        else
+            host_x86_MOV32_REG_IMM(block, REG_ECX, imm_val);
+        src_reg = REG_ECX;
+    }
 
     switch (mem_kind) {
         case MEM_OP_B:
-            host_x86_MOV8_BASE_INDEX_REG(block, REG_RDI, REG_RSI, REG_ECX);
+            host_x86_MOV8_BASE_INDEX_REG(block, REG_RDI, REG_RSI, src_reg);
             break;
         case MEM_OP_W:
-            host_x86_MOV16_BASE_INDEX_REG(block, REG_RDI, REG_RSI, REG_ECX);
+            host_x86_MOV16_BASE_INDEX_REG(block, REG_RDI, REG_RSI, src_reg);
             break;
         case MEM_OP_L:
-            host_x86_MOV32_BASE_INDEX_REG(block, REG_RDI, REG_RSI, REG_ECX);
+            host_x86_MOV32_BASE_INDEX_REG(block, REG_RDI, REG_RSI, src_reg);
             break;
         case MEM_OP_SINGLE:
             host_x86_MOVD_BASE_INDEX_XREG(block, REG_RDI, REG_RSI, REG_XMM_TEMP);
             break;
         case MEM_OP_Q:
         case MEM_OP_DOUBLE:
-            host_x86_MOVQ_BASE_INDEX_XREG(block, REG_RDI, REG_RSI, src_xmm_reg);
+            host_x86_MOVQ_BASE_INDEX_XREG(block, REG_RDI, REG_RSI, src_reg);
             break;
     }
 
     uint8_t *resume_target = &block_write_data[block_pos];
-    codegen_mem_record_slowpath(0, src_xmm_reg, mem_kind, uop->pc, branch_offset, resume_target);
+    codegen_mem_record_slowpath(0, src_reg, mem_kind, is_imm, imm_val, uop->pc, branch_offset, resume_target);
 }
 
 static int
@@ -1657,8 +1705,7 @@ codegen_MEM_STORE_ABS(codeblock_t *block, uop_t *uop)
     int src_size = uop_mem_size_from_type(uop->type, uop->src_reg_b_real);
 
     codegen_mem_emit_abs_addr(block, uop);
-    host_x86_MOV32_REG_REG(block, REG_ECX, src_reg);
-    codegen_mem_store_fastpath(block, uop, mem_op_kind_from_int_size(src_size), 0);
+    codegen_mem_store_fastpath(block, uop, mem_op_kind_from_int_size(src_size), src_reg, 0, 0);
 
     return 0;
 }
@@ -1669,8 +1716,7 @@ codegen_MEM_STORE_IMM_8(codeblock_t *block, uop_t *uop)
     int addr_reg = HOST_REG_GET(uop->src_reg_b_real);
 
     codegen_mem_emit_reg_addr(block, uop, addr_reg, 0);
-    host_x86_MOV8_REG_IMM(block, REG_ECX, uop->imm_data);
-    codegen_mem_store_fastpath(block, uop, MEM_OP_B, 0);
+    codegen_mem_store_fastpath(block, uop, MEM_OP_B, 0, 1, uop->imm_data);
 
     return 0;
 }
@@ -1680,8 +1726,7 @@ codegen_MEM_STORE_IMM_16(codeblock_t *block, uop_t *uop)
     int addr_reg = HOST_REG_GET(uop->src_reg_b_real);
 
     codegen_mem_emit_reg_addr(block, uop, addr_reg, 0);
-    host_x86_MOV16_REG_IMM(block, REG_ECX, uop->imm_data);
-    codegen_mem_store_fastpath(block, uop, MEM_OP_W, 0);
+    codegen_mem_store_fastpath(block, uop, MEM_OP_W, 0, 1, uop->imm_data);
 
     return 0;
 }
@@ -1691,8 +1736,7 @@ codegen_MEM_STORE_IMM_32(codeblock_t *block, uop_t *uop)
     int addr_reg = HOST_REG_GET(uop->src_reg_b_real);
 
     codegen_mem_emit_reg_addr(block, uop, addr_reg, 0);
-    host_x86_MOV32_REG_IMM(block, REG_ECX, uop->imm_data);
-    codegen_mem_store_fastpath(block, uop, MEM_OP_L, 0);
+    codegen_mem_store_fastpath(block, uop, MEM_OP_L, 0, 1, uop->imm_data);
 
     return 0;
 }
@@ -1706,10 +1750,9 @@ codegen_MEM_STORE_REG(codeblock_t *block, uop_t *uop)
 
     codegen_mem_emit_reg_addr(block, uop, addr_reg, uop->imm_data);
     if (REG_IS_Q(src_size)) {
-        codegen_mem_store_fastpath(block, uop, MEM_OP_Q, src_reg);
+        codegen_mem_store_fastpath(block, uop, MEM_OP_Q, src_reg, 0, 0);
     } else {
-        host_x86_MOV32_REG_REG(block, REG_ECX, src_reg);
-        codegen_mem_store_fastpath(block, uop, mem_op_kind_from_int_size(src_size), 0);
+        codegen_mem_store_fastpath(block, uop, mem_op_kind_from_int_size(src_size), src_reg, 0, 0);
     }
 
     return 0;
@@ -1728,7 +1771,7 @@ codegen_MEM_STORE_SINGLE(codeblock_t *block, uop_t *uop)
 #    endif
     codegen_mem_emit_reg_addr(block, uop, addr_reg, uop->imm_data);
     host_x86_CVTSD2SS_XREG_XREG(block, REG_XMM_TEMP, src_reg);
-    codegen_mem_store_fastpath(block, uop, MEM_OP_SINGLE, REG_XMM_TEMP);
+    codegen_mem_store_fastpath(block, uop, MEM_OP_SINGLE, REG_XMM_TEMP, 0, 0);
 
     return 0;
 }
@@ -1744,7 +1787,7 @@ codegen_MEM_STORE_DOUBLE(codeblock_t *block, uop_t *uop)
         fatal("MEM_STORE_DOUBLE - %02x\n", uop->src_reg_b_real);
 #    endif
     codegen_mem_emit_reg_addr(block, uop, addr_reg, uop->imm_data);
-    codegen_mem_store_fastpath(block, uop, MEM_OP_DOUBLE, src_reg);
+    codegen_mem_store_fastpath(block, uop, MEM_OP_DOUBLE, src_reg, 0, 0);
 
     return 0;
 }
@@ -4254,30 +4297,30 @@ codegen_direct_write_st_8(codeblock_t *block, void *base, int reg_idx, int host_
 {
     int offset = (uintptr_t) base - (((uintptr_t) &cpu_state) + 128);
 
-    host_x86_MOV32_REG_BASE_OFFSET(block, REG_R8, REG_RSP, IREG_TOP_diff_stack_offset);
-    host_x86_ADD32_REG_IMM(block, REG_R8, reg_idx);
-    host_x86_AND32_REG_IMM(block, REG_R8, 7);
-    host_x86_MOV8_ABS_REG_REG_SHIFT_REG(block, offset, REG_RBP, REG_R8, 0, host_reg);
+    host_x86_MOV32_REG_BASE_OFFSET(block, REG_ECX, REG_RSP, IREG_TOP_diff_stack_offset);
+    host_x86_ADD32_REG_IMM(block, REG_ECX, reg_idx);
+    host_x86_AND32_REG_IMM(block, REG_ECX, 7);
+    host_x86_MOV8_ABS_REG_REG_SHIFT_REG(block, offset, REG_RBP, REG_ECX, 0, host_reg);
 }
 void
 codegen_direct_write_st_64(codeblock_t *block, void *base, int reg_idx, int host_reg)
 {
     int offset = (uintptr_t) base - (((uintptr_t) &cpu_state) + 128);
 
-    host_x86_MOV32_REG_BASE_OFFSET(block, REG_R8, REG_RSP, IREG_TOP_diff_stack_offset);
-    host_x86_ADD32_REG_IMM(block, REG_R8, reg_idx);
-    host_x86_AND32_REG_IMM(block, REG_R8, 7);
-    host_x86_MOVQ_ABS_REG_REG_SHIFT_XREG(block, offset, REG_RBP, REG_R8, 3, host_reg);
+    host_x86_MOV32_REG_BASE_OFFSET(block, REG_ECX, REG_RSP, IREG_TOP_diff_stack_offset);
+    host_x86_ADD32_REG_IMM(block, REG_ECX, reg_idx);
+    host_x86_AND32_REG_IMM(block, REG_ECX, 7);
+    host_x86_MOVQ_ABS_REG_REG_SHIFT_XREG(block, offset, REG_RBP, REG_ECX, 3, host_reg);
 }
 void
 codegen_direct_write_st_double(codeblock_t *block, void *base, int reg_idx, int host_reg)
 {
     int offset = (uintptr_t) base - (((uintptr_t) &cpu_state) + 128);
 
-    host_x86_MOV32_REG_BASE_OFFSET(block, REG_R8, REG_RSP, IREG_TOP_diff_stack_offset);
-    host_x86_ADD32_REG_IMM(block, REG_R8, reg_idx);
-    host_x86_AND32_REG_IMM(block, REG_R8, 7);
-    host_x86_MOVQ_ABS_REG_REG_SHIFT_XREG(block, offset, REG_RBP, REG_R8, 3, host_reg);
+    host_x86_MOV32_REG_BASE_OFFSET(block, REG_ECX, REG_RSP, IREG_TOP_diff_stack_offset);
+    host_x86_ADD32_REG_IMM(block, REG_ECX, reg_idx);
+    host_x86_AND32_REG_IMM(block, REG_ECX, 7);
+    host_x86_MOVQ_ABS_REG_REG_SHIFT_XREG(block, offset, REG_RBP, REG_ECX, 3, host_reg);
 }
 
 static void

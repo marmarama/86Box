@@ -957,9 +957,9 @@ host_x86_MOV8_REG_ABS(codeblock_t *block, int dst_reg, void *p)
         codegen_addlong(block, offset);
     } else {
         codegen_alloc_bytes(block, 13);
-        codegen_addbyte2(block, 0x49, 0xb9); /*MOV R9, p*/
+        codegen_addbyte2(block, 0x48, 0xbf); /*MOV RDI, p*/
         codegen_addquad(block, (uintptr_t) p);
-        codegen_addbyte3(block, rex_byte(0, dst_reg, 0, REG_R9), 0x8a, 0x01 | ((dst_reg & 7) << 3)); /*MOV dst_reg, [R9]*/
+        codegen_addbyte3(block, rex_byte(0, dst_reg, 0, REG_RDI), 0x8a, 0x07 | ((dst_reg & 7) << 3)); /*MOV dst_reg, [RDI]*/
     }
 }
 void
@@ -982,10 +982,10 @@ host_x86_MOV16_REG_ABS(codeblock_t *block, int dst_reg, void *p)
         codegen_addlong(block, offset);
     } else {
         codegen_alloc_bytes(block, 15);
-        codegen_addbyte2(block, 0x49, 0xb9); /*MOV R9, p*/
+        codegen_addbyte2(block, 0x48, 0xbf); /*MOV RDI, p*/
         codegen_addquad(block, (uintptr_t) p);
-        codegen_addbyte2(block, 0x66, rex_byte(0, dst_reg, 0, REG_R9));
-        codegen_addbyte2(block, 0x8b, 0x01 | ((dst_reg & 7) << 3)); /*MOV dst_reg, [r9]*/
+        codegen_addbyte2(block, 0x66, rex_byte(0, dst_reg, 0, REG_RDI));
+        codegen_addbyte2(block, 0x8b, 0x07 | ((dst_reg & 7) << 3)); /*MOV dst_reg, [rdi]*/
     }
 }
 void
@@ -1006,9 +1006,9 @@ host_x86_MOV32_REG_ABS(codeblock_t *block, int dst_reg, void *p)
         codegen_addlong(block, offset);
     } else {
         codegen_alloc_bytes(block, 13);
-        codegen_addbyte2(block, 0x49, 0xb9);   /*MOV r9,(uintptr_t) p*/
+        codegen_addbyte2(block, 0x48, 0xbf);   /*MOV rdi,(uintptr_t) p*/
         codegen_addquad(block, (uintptr_t) p);
-        codegen_addbyte3(block, rex_byte(0, dst_reg, 0, REG_R9), 0x8b, 0x01 | ((dst_reg & 7) << 3)); /*MOV dst_reg, [R9]*/
+        codegen_addbyte3(block, rex_byte(0, dst_reg, 0, REG_RDI), 0x8b, 0x07 | ((dst_reg & 7) << 3)); /*MOV dst_reg, [RDI]*/
     }
 }
 void
@@ -1482,12 +1482,12 @@ host_x86_MOVZX_REG_ABS_16_8(codeblock_t *block, int dst_reg, void *p)
         codegen_addbyte4(block, 0x0f, 0xb6, 0x45 | ((dst_reg & 7) << 3), offset); /*MOVZX dst_reg, offset[RBP]*/
     } else {
         codegen_alloc_bytes(block, 10);
-        codegen_addbyte2(block, 0x49, 0xb9); /*MOV R9, p*/
+        codegen_addbyte2(block, 0x48, 0xbf); /*MOV RDI, p*/
         codegen_addquad(block, (uintptr_t) p);
         codegen_alloc_bytes(block, 5);
         codegen_addbyte(block, 0x66);
-        codegen_addbyte(block, rex_byte(0, dst_reg, 0, REG_R9));
-        codegen_addbyte3(block, 0x0f, 0xb6, 0x01 | ((dst_reg & 7) << 3)); /*MOVZX dst_reg, [r9]*/
+        codegen_addbyte(block, rex_byte(0, dst_reg, 0, REG_RDI));
+        codegen_addbyte3(block, 0x0f, 0xb6, 0x07 | ((dst_reg & 7) << 3)); /*MOVZX dst_reg, [rdi]*/
     }
 }
 void
@@ -1502,10 +1502,10 @@ host_x86_MOVZX_REG_ABS_32_8(codeblock_t *block, int dst_reg, void *p)
         codegen_addbyte4(block, 0x0f, 0xb6, 0x45 | ((dst_reg & 7) << 3), offset); /*MOVZX dst_reg, offset[RBP]*/
     } else {
         codegen_alloc_bytes(block, 10);
-        codegen_addbyte2(block, 0x49, 0xb9); /*MOV R9, p*/
+        codegen_addbyte2(block, 0x48, 0xbf); /*MOV RDI, p*/
         codegen_addquad(block, (uintptr_t) p);
         codegen_alloc_bytes(block, 4);
-        codegen_addbyte4(block, rex_byte(0, dst_reg, 0, REG_R9), 0x0f, 0xb6, 0x01 | ((dst_reg & 7) << 3)); /*MOVZX dst_reg, [r9]*/
+        codegen_addbyte4(block, rex_byte(0, dst_reg, 0, REG_RDI), 0x0f, 0xb6, 0x07 | ((dst_reg & 7) << 3)); /*MOVZX dst_reg, [rdi]*/
     }
 }
 void
@@ -1520,10 +1520,10 @@ host_x86_MOVZX_REG_ABS_32_16(codeblock_t *block, int dst_reg, void *p)
         codegen_addbyte4(block, 0x0f, 0xb7, 0x45 | ((dst_reg & 7) << 3), offset); /*MOVZX dst_reg, offset[RBP]*/
     } else {
         codegen_alloc_bytes(block, 10);
-        codegen_addbyte2(block, 0x49, 0xb9); /*MOV R9, p*/
+        codegen_addbyte2(block, 0x48, 0xbf); /*MOV RDI, p*/
         codegen_addquad(block, (uintptr_t) p);
         codegen_alloc_bytes(block, 4);
-        codegen_addbyte4(block, rex_byte(0, dst_reg, 0, REG_R9), 0x0f, 0xb7, 0x01 | ((dst_reg & 7) << 3)); /*MOVZX dst_reg, [r9]*/
+        codegen_addbyte4(block, rex_byte(0, dst_reg, 0, REG_RDI), 0x0f, 0xb7, 0x07 | ((dst_reg & 7) << 3)); /*MOVZX dst_reg, [rdi]*/
     }
 }
 

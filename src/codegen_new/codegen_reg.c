@@ -1037,7 +1037,7 @@ codegen_reg_get_live_xmm_mask(void)
         if (!ir_reg_is_invalid(host_fp_reg_set.regs[c])) {
             int ir_reg = IREG_GET_REG(host_fp_reg_set.regs[c].reg);
             int ver    = host_fp_reg_set.regs[c].version;
-            if (reg_version[ver][ir_reg].refcount <= 0)
+            if (reg_version[ver][ir_reg].refcount <= 0 && !host_fp_reg_set.dirty[c])
                 continue;
             int host_reg = host_fp_reg_set.reg_list[c].reg;
 #ifdef _WIN64
@@ -1045,6 +1045,29 @@ codegen_reg_get_live_xmm_mask(void)
 #else
             if (host_reg >= 1 && host_reg <= 15)
 #endif
+                mask |= (uint16_t) (1u << host_reg);
+        }
+    }
+    return mask;
+}
+
+uint16_t
+codegen_reg_get_live_gpr_mask(void)
+{
+    uint16_t mask = 0;
+    /* Caller-saved allocatable GPRs that C helpers and slowpaths may clobber. */
+    const uint16_t volatile_gpr_mask = (1u << 0 /* RAX */) | (1u << 2 /* RDX */) |
+                                       (1u << 8 /* R8 */) | (1u << 9 /* R9 */) |
+                                       (1u << 10 /* R10 */) | (1u << 11 /* R11 */);
+
+    for (int c = 0; c < host_reg_set.nr_regs; c++) {
+        if (!ir_reg_is_invalid(host_reg_set.regs[c])) {
+            int ir_reg = IREG_GET_REG(host_reg_set.regs[c].reg);
+            int ver    = host_reg_set.regs[c].version;
+            if (reg_version[ver][ir_reg].refcount <= 0 && !host_reg_set.dirty[c])
+                continue;
+            int host_reg = host_reg_set.reg_list[c].reg;
+            if (volatile_gpr_mask & (1u << host_reg))
                 mask |= (uint16_t) (1u << host_reg);
         }
     }

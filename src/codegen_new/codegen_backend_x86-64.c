@@ -55,18 +55,20 @@ void *codegen_rebuild_c_rout;
 int   host_has_sse41 = 0;
 
 host_reg_def_t codegen_host_reg_list[CODEGEN_HOST_REGS] = {
-    /* Note: while EAX, EDX, R10, R11 are normally volatile registers under x86
-       calling conventions, the recompiler will explicitly save and restore
-       them across memory helper calls on the slow path.
+    /* Note: while EAX, EDX, R8, R9, R10, R11 are volatile under x86-64 calling
+       conventions, memory slowpaths save/restore only the live subset per site,
+       and build_rebuild_c_routine / codegen_event_stub preserve all 6.
        EBX, R13, R15 are callee-saved and preserved across calls by ABI.
        R14 is pinned permanently across blocks to hold cpu_state._cycles. */
-    { REG_EAX, 0 },
     { REG_EBX, 0 },
+    { REG_EAX, 0 },
     { REG_EDX, 0 },
-    { REG_R10, 0 },
-    { REG_R11, 0 },
     { REG_R13, 0 },
-    { REG_R15, 0 }
+    { REG_R15, 0 },
+    { REG_R8,  0 },
+    { REG_R9,  0 },
+    { REG_R10, 0 },
+    { REG_R11, 0 }
 };
 
 /* The Windows x64 frame: 0x58 bytes of block temporaries (including IREG_temp0..6
@@ -100,11 +102,11 @@ host_reg_def_t codegen_host_fp_reg_list[CODEGEN_HOST_FP_REGS] = {
 
 /* Slowpath C-call frame inside build_load_routine/build_store_routine and
    build_rebuild_c_routine:
-   4 PUSHes (32 B) leave RSP%16 == 8; subtracting a multiple-of-16 + 8 keeps
-   RSP%16 == 0 at CALL.
-   build_load_routine/build_store_routine pass save_xmm=0 because callers in
-   codegen_mem_emit_slowpaths save/restore only their live caller-saved XMMs;
-   build_rebuild_c_routine passes save_xmm=1 to preserve all caller-saved XMMs. */
+   0 PUSHes (build_load/store_routine, where callers in codegen_mem_emit_slowpaths
+   save/restore only their live volatile GPRs/XMMs) or 6 PUSHes (48 B,
+   build_rebuild_c_routine, saving all 6 volatile GPRs and all caller-saved XMMs)
+   both keep RSP%16 == 8 on entry; subtracting a multiple-of-16 + 8 keeps
+   RSP%16 == 0 at CALL. */
 #if _WIN64
 #    define SLOWPATH_CALL_FRAME_NO_XMM 0x28
 #    define SLOWPATH_CALL_FRAME_XMM    0x78
@@ -118,37 +120,45 @@ host_reg_def_t codegen_host_fp_reg_list[CODEGEN_HOST_FP_REGS] = {
 #endif
 
 static void
-emit_slowpath_call_enter(codeblock_t *block, int save_xmm)
+emit_slowpath_call_enter(codeblock_t *block, int save_all)
 {
     int cycles_disp = (int) offsetof(cpu_state_t, _cycles) - 128;
 
-    host_x86_PUSH(block, REG_RAX);
-    host_x86_PUSH(block, REG_RDX);
-    host_x86_PUSH(block, REG_R10);
-    host_x86_PUSH(block, REG_R11);
+    if (save_all) {
+        host_x86_PUSH(block, REG_RAX);
+        host_x86_PUSH(block, REG_RDX);
+        host_x86_PUSH(block, REG_R8);
+        host_x86_PUSH(block, REG_R9);
+        host_x86_PUSH(block, REG_R10);
+        host_x86_PUSH(block, REG_R11);
+    }
     host_x86_MOV32_BASE_OFFSET_REG(block, REG_RBP, cycles_disp, REG_R14);
-    host_x86_SUB64_REG_IMM(block, REG_RSP, save_xmm ? SLOWPATH_CALL_FRAME_XMM : SLOWPATH_CALL_FRAME_NO_XMM);
-    if (save_xmm) {
+    host_x86_SUB64_REG_IMM(block, REG_RSP, save_all ? SLOWPATH_CALL_FRAME_XMM : SLOWPATH_CALL_FRAME_NO_XMM);
+    if (save_all) {
         for (int i = 0; i < SLOWPATH_XMM_COUNT; i++)
             host_x86_MOVDQU_BASE_OFFSET_XREG(block, REG_RSP, SLOWPATH_XMM_BASE + i * 16, REG_XMM1 + i);
     }
 }
 
 static void
-emit_slowpath_call_leave(codeblock_t *block, int restore_xmm)
+emit_slowpath_call_leave(codeblock_t *block, int restore_all)
 {
     int cycles_disp = (int) offsetof(cpu_state_t, _cycles) - 128;
 
     host_x86_MOV32_REG_BASE_OFFSET(block, REG_R14, REG_RBP, cycles_disp);
-    if (restore_xmm) {
+    if (restore_all) {
         for (int i = 0; i < SLOWPATH_XMM_COUNT; i++)
             host_x86_MOVDQU_XREG_BASE_OFFSET(block, REG_XMM1 + i, REG_RSP, SLOWPATH_XMM_BASE + i * 16);
     }
-    host_x86_ADD64_REG_IMM(block, REG_RSP, restore_xmm ? SLOWPATH_CALL_FRAME_XMM : SLOWPATH_CALL_FRAME_NO_XMM);
-    host_x86_POP(block, REG_R11);
-    host_x86_POP(block, REG_R10);
-    host_x86_POP(block, REG_RDX);
-    host_x86_POP(block, REG_RAX);
+    host_x86_ADD64_REG_IMM(block, REG_RSP, restore_all ? SLOWPATH_CALL_FRAME_XMM : SLOWPATH_CALL_FRAME_NO_XMM);
+    if (restore_all) {
+        host_x86_POP(block, REG_R11);
+        host_x86_POP(block, REG_R10);
+        host_x86_POP(block, REG_R9);
+        host_x86_POP(block, REG_R8);
+        host_x86_POP(block, REG_RDX);
+        host_x86_POP(block, REG_RAX);
+    }
 }
 
 static void
@@ -376,7 +386,7 @@ jit_flags_rebuild_c_helper(void)
 }
 
 /* Shared CF materialization routine called directly from JIT blocks (RSP%16 == 8 on entry).
-   Preserves all allocatable host GPRs (EAX, EBX, EDX, R10, R11, R13, R15, R14, RBP, R12)
+   Preserves all allocatable host GPRs (EBX, EAX, EDX, R13, R15, R8, R9, R10, R11, R14, RBP, R12)
    and all XMM registers; clobbers only scratch ECX, ESI, EDI (and falls back via
    emit_slowpath_call_enter/leave for rare SHL/SHR/SAR/ROL/ROR/ADC/SBC/SHRD/IMUL). */
 static void
@@ -617,6 +627,8 @@ codegen_backend_init(void)
     codegen_event_stub = &block_write_data[block_pos];
     host_x86_PUSH(block, REG_RAX);
     host_x86_PUSH(block, REG_RDX);
+    host_x86_PUSH(block, REG_R8);
+    host_x86_PUSH(block, REG_R9);
     host_x86_PUSH(block, REG_R10);
     host_x86_PUSH(block, REG_R11);
     host_x86_MOV32_BASE_OFFSET_REG(block, REG_RBP, cycles_disp, REG_R14);
@@ -638,6 +650,8 @@ codegen_backend_init(void)
     /* Event handled in JIT: restore registers and return to continue execution */
     host_x86_POP(block, REG_R11);
     host_x86_POP(block, REG_R10);
+    host_x86_POP(block, REG_R9);
+    host_x86_POP(block, REG_R8);
     host_x86_POP(block, REG_RDX);
     host_x86_POP(block, REG_RAX);
     host_x86_RET(block);
@@ -646,6 +660,8 @@ codegen_backend_init(void)
     *cold_exit_branch = (uint8_t) ((uintptr_t) &block_write_data[block_pos] - (uintptr_t) (cold_exit_branch + 1));
     host_x86_POP(block, REG_R11);
     host_x86_POP(block, REG_R10);
+    host_x86_POP(block, REG_R9);
+    host_x86_POP(block, REG_R8);
     host_x86_POP(block, REG_RDX);
     host_x86_POP(block, REG_RAX);
     host_x86_ADD64_REG_IMM(block, REG_RSP, 8);

@@ -60,7 +60,7 @@
 
 #define REG_XMM_TEMP         REG_XMM0
 
-#define CODEGEN_HOST_REGS    7
+#define CODEGEN_HOST_REGS    9
 #define CODEGEN_HOST_FP_REGS 15
 
 #define CODEGEN_BACKEND_PINS_CYCLES 1
