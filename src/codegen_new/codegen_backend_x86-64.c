@@ -969,22 +969,6 @@ codegen_backend_init(void)
     host_x86_ADD64_REG_REG(block, REG_RAX, REG_RCX);
     host_x86_JMP_REG(block, REG_RAX);
 
-    patch_disp32(rsb_fill_cold, &block_write_data[block_pos]);
-    host_x86_PUSH(block, REG_R10);
-#ifdef _WIN64
-    host_x86_SUB64_REG_IMM(block, REG_RSP, 0x28);
-    host_x86_MOV64_REG_REG(block, REG_RCX, REG_R10);
-    host_x86_CALL(block, (void *) codegen_rsb_complete_pending);
-    host_x86_ADD64_REG_IMM(block, REG_RSP, 0x28);
-#else
-    host_x86_SUB64_REG_IMM(block, REG_RSP, 0x8);
-    host_x86_MOV64_REG_REG(block, REG_RDI, REG_R10);
-    host_x86_CALL(block, (void *) codegen_rsb_complete_pending);
-    host_x86_ADD64_REG_IMM(block, REG_RSP, 0x8);
-#endif
-    host_x86_POP(block, REG_R10);
-    host_x86_JMP(block, rsb_fill_resume);
-
     /* Out-of-line exit_request classifier (preserves exact STUB_MISS_CWP vs STUB_MISS_EXIT counters) */
     patch_disp32(miss_exit_any, &block_write_data[block_pos]);
     host_x86_MOV32_REG_BASE_OFFSET(block, REG_EAX, REG_RBP, exit_disp);
@@ -1095,6 +1079,11 @@ codegen_backend_init(void)
     uint8_t *dispatch_miss = host_x86_JZ_short(block);
     host_x86_JMP_REG(block, REG_RAX);
 
+    /* Dispatch miss: exit JIT to C dispatcher */
+    *dispatch_miss = (uint8_t) ((uintptr_t) &block_write_data[block_pos] - (uintptr_t) (dispatch_miss + 1));
+    host_x86_JMP(block, codegen_exit_rout);
+
+    /* Out-of-line Shadow RSB caller completion for cold-missed blocks */
     patch_disp32(rsb_fill_cold, &block_write_data[block_pos]);
     host_x86_PUSH(block, REG_R10);
 #ifdef _WIN64
@@ -1110,10 +1099,6 @@ codegen_backend_init(void)
 #endif
     host_x86_POP(block, REG_R10);
     host_x86_JMP(block, rsb_fill_resume);
-
-    /* Dispatch miss: exit JIT to C dispatcher */
-    *dispatch_miss = (uint8_t) ((uintptr_t) &block_write_data[block_pos] - (uintptr_t) (dispatch_miss + 1));
-    host_x86_JMP(block, codegen_exit_rout);
 
     /* Persistent JIT Entry Trampoline:
        Takes target block entry address in first argument (RDI on SysV, RCX on Win64).

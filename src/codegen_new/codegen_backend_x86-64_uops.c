@@ -1052,13 +1052,15 @@ codegen_EXIT_BLOCK(codeblock_t *block, uop_t *uop)
     block->links[exit_idx].jmp_disp_ptr = host_x86_JMP_long(block);
 
     /* 5. Unlinked stub: sink cpu_state.pc store off the direct-linked fast path.
-       Note: codegen_route_exit_to_dispatch patches +7 (immediately after the 7B MOV)
-       with JMP codegen_dispatch_stub so dispatch routing still receives target_pc. */
+       A patchable rel32 JMP (initially fall-through disp=0) allows codegen_route_exit_to_dispatch
+       and codegen_unpatch_all_links to toggle routing to codegen_dispatch_stub cleanly. */
     uint8_t *unlinked_stub = &block_write_data[block_pos];
     block->links[exit_idx].unlinked_target = unlinked_stub;
     patch_disp32(block->links[exit_idx].jmp_disp_ptr, unlinked_stub);
 
     host_x86_MOV32_BASE_OFFSET_IMM(block, REG_RBP, pc_disp, target_pc);
+    block->links[exit_idx].dispatch_jmp_disp_ptr = host_x86_JMP_long(block);
+    patch_disp32(block->links[exit_idx].dispatch_jmp_disp_ptr, &block_write_data[block_pos]);
     host_x86_MOV32_BASE_OFFSET_IMM(block, REG_RBP, (int) offsetof(cpu_state_t, last_block_nr) - 128, get_block_nr(block));
     host_x86_MOV32_BASE_OFFSET_IMM(block, REG_RBP, (int) offsetof(cpu_state_t, last_exit_idx) - 128, exit_idx);
     host_x86_JMP(block, codegen_exit_rout);

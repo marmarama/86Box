@@ -60,8 +60,9 @@ int        block_current = 0;
 static int block_num;
 int        block_pos;
 
-uint32_t codegen_endpc;
-uint32_t codegen_active_links = 0;
+uint32_t        codegen_endpc;
+uint32_t        codegen_active_links = 0;
+static uint32_t codegen_routed_exits = 0;
 
 int        codegen_block_cycles;
 static int codegen_block_ins;
@@ -184,12 +185,10 @@ codegen_purge_purgable_list(void)
     if (purgable_page_list_head) {
         page_t *page = &pages[purgable_page_list_head];
 
-        if (page->code_present_mask & page->dirty_mask) {
-            codegen_check_flush(page, page->dirty_mask, purgable_page_list_head << 12);
+        codegen_check_flush(page, page->dirty_mask, purgable_page_list_head << 12);
 
-            if (block_free_list)
-                return 1;
-        }
+        if (block_free_list)
+            return 1;
     }
     return 0;
 }
@@ -241,10 +240,11 @@ codegen_init(void)
 
     codegen_backend_init();
     block_free_list = 0;
-    for (uint32_t c = 0; c < BLOCK_SIZE; c++)
+    for (uint32_t c = 1; c < BLOCK_SIZE; c++)
         block_free_list_add(&codeblock[c]);
     block_dirty_list_head = block_dirty_list_tail = 0;
     dirty_list_size                               = 0;
+    codegen_routed_exits                          = 0;
 #ifdef DEBUG_EXTRA
     memset(instr_counts, 0, sizeof(instr_counts));
 #endif
@@ -322,22 +322,21 @@ codegen_reset(void)
     for (c = 1; c < BLOCK_SIZE; c++) {
         codeblock_t *block = &codeblock[c];
 
-        if (block->valid) {
-            block->phys   = 0;
-            block->phys_2 = 0;
+        if (block->valid)
             delete_block(block);
-        }
     }
 
-    memset(codeblock, 0, BLOCK_SIZE * sizeof(codeblock_t));
+    memset(&codeblock[1], 0, (BLOCK_SIZE - 1) * sizeof(codeblock_t));
     memset(codeblock_hash, 0, HASH_SIZE * sizeof(*codeblock_hash));
     mem_reset_page_blocks();
 
     block_free_list = 0;
-    for (c = 0; c < BLOCK_SIZE; c++) {
+    for (c = 1; c < BLOCK_SIZE; c++) {
         codeblock[c].valid = 0;
         block_free_list_add(&codeblock[c]);
     }
+    block_dirty_list_head = block_dirty_list_tail = 0;
+    dirty_list_size                               = 0;
 
     cpu_state.last_block_nr = 0;
     cpu_state.last_exit_idx = 0;
@@ -346,6 +345,7 @@ codegen_reset(void)
     cpu_state.rsb_pending_caller = NULL;
     memset(cpu_state.rsb, 0, sizeof(cpu_state.rsb));
     codegen_active_links    = 0;
+    codegen_routed_exits    = 0;
     codegen_code_write_pending = 0;
     cpu_state.exit_request &= ~EXIT_STATUS_CWP;
     code_write_page_count      = 0;
@@ -696,7 +696,7 @@ codegen_unpatch_all_links(void)
 
     codegen_rsb_bump_epoch();
 
-    if (codegen_active_links == 0)
+    if (codegen_active_links == 0 && codegen_routed_exits == 0)
         return;
 
     for (int c = 0; c < BLOCK_SIZE; c++) {
@@ -706,6 +706,9 @@ codegen_unpatch_all_links(void)
             continue;
         for (int i = 0; i < CODEBLOCK_MAX_EXITS; i++) {
             codeblock_link_t *link = &block->links[i];
+
+            if (!codegen_exit_is_ic2(block->exit_type) && link->dispatch_jmp_disp_ptr)
+                patch_u32(link->dispatch_jmp_disp_ptr, 0);
 
             if (link->target_block == BLOCK_INVALID)
                 continue;
@@ -722,6 +725,7 @@ codegen_unpatch_all_links(void)
         block->first_incoming_link = LINK_NONE;
     }
     codegen_active_links    = 0;
+    codegen_routed_exits    = 0;
     cpu_state.last_block_nr = 0;
 }
 
@@ -761,24 +765,24 @@ codegen_route_exit_to_dispatch(codeblock_t *src_block, int exit_idx)
                                     : codegen_dispatch_stub;
         uint32_t *miss_disp = (uint32_t *) ((uint8_t *) src_block->links[1].target_pc_imm_ptr + src_block->ret_miss_disp_off);
         intptr_t  delta     = (intptr_t) ((const uint8_t *) miss_stub - ((const uint8_t *) miss_disp + 4));
-        if (delta >= INT32_MIN && delta <= INT32_MAX)
+        if (delta >= INT32_MIN && delta <= INT32_MAX) {
             patch_jmp_disp(miss_disp, miss_stub);
+            codegen_routed_exits++;
+        }
         return;
     }
 
     codeblock_link_t *link = &src_block->links[exit_idx];
-    if (!link->jmp_disp_ptr || !link->unlinked_target || link->target_block != BLOCK_INVALID)
+    if (!link->jmp_disp_ptr || !link->unlinked_target || !link->dispatch_jmp_disp_ptr ||
+        link->target_block != BLOCK_INVALID)
         return;
 
-    /* Unlinked stub starts with 7-byte MOV [RBP + pc_disp], target_pc; patch JMP dispatch_stub
-       at +7 so architectural cpu_state.pc is updated before entering codegen_dispatch_stub. */
-    uint8_t *patch_at = (uint8_t *) link->unlinked_target + 7;
-    intptr_t delta    = (intptr_t) ((const uint8_t *) codegen_dispatch_stub - (patch_at + 5));
+    intptr_t delta = (intptr_t) ((const uint8_t *) codegen_dispatch_stub - ((const uint8_t *) link->dispatch_jmp_disp_ptr + 4));
     if (delta < INT32_MIN || delta > INT32_MAX)
         return;
 
-    patch_at[0] = 0xe9;
-    patch_jmp_disp((uint32_t *) (patch_at + 1), codegen_dispatch_stub);
+    patch_jmp_disp(link->dispatch_jmp_disp_ptr, codegen_dispatch_stub);
+    codegen_routed_exits++;
 }
 
 void
@@ -1044,8 +1048,7 @@ codegen_delete_random_block(int required_mem_block)
 void
 codegen_check_flush(page_t *page, UNUSED(uint64_t mask), UNUSED(uint32_t phys_addr))
 {
-    uint32_t block_nr               = page->block;
-    int      remove_from_evict_list = 0;
+    uint32_t block_nr = page->block;
 
     while (block_nr) {
         codeblock_t *block      = &codeblock[block_nr];
@@ -1085,18 +1088,14 @@ codegen_check_flush(page_t *page, UNUSED(uint64_t mask), UNUSED(uint32_t phys_ad
         block_nr = next_block;
     }
 
-    if (page->code_present_mask & page->dirty_mask)
-        remove_from_evict_list = 1;
     page->code_present_mask &= ~page->dirty_mask;
     page->dirty_mask = 0;
 
     for (uint8_t c = 0; c < 64; c++) {
-        if (page->byte_code_present_mask[c] & page->byte_dirty_mask[c])
-            remove_from_evict_list = 0;
         page->byte_code_present_mask[c] &= ~page->byte_dirty_mask[c];
         page->byte_dirty_mask[c] = 0;
     }
-    if (remove_from_evict_list)
+    if (page_in_evict_list(page))
         page_remove_from_evict_list(page);
 }
 

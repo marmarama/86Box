@@ -90,7 +90,10 @@ extern codegen_instruction_t codegen_instructions[MAX_INSTRUCTION_COUNT];
 
 typedef struct codeblock_link_t {
     uint32_t *jmp_disp_ptr;       /* Pointer to 32-bit displacement in host JMP */
-    uint32_t *target_pc_imm_ptr;  /* Patched MOV imm32 immediate for BLOCK_EXIT_RET */
+    union {
+        uint32_t *target_pc_imm_ptr;     /* Patched CMP imm32 immediate for BLOCK_EXIT_RET/INDIRECT */
+        uint32_t *dispatch_jmp_disp_ptr; /* Patchable JMP rel32 in unlinked stub for non-IC2 exits */
+    };
     void     *unlinked_target;    /* Pointer to unlinked stub code */
     uint32_t  target_pc;          /* Guest PC of target (or BLOCK_PC_INVALID) */
     uint32_t  target_block;       /* Block index of target, or BLOCK_INVALID */

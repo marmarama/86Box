@@ -186,20 +186,20 @@ slab_detach_chunk(mem_block_t *chunk, uint32_t chunk_nr)
 }
 
 static bool
-slab_holds_block(uint16_t slab_idx, mem_block_t *parent, int code_block)
+slab_holds_block(uint16_t slab_idx, mem_block_t *parent)
 {
     if (!parent)
         return false;
 
     for (mem_block_t *c = parent; c; c = c->next ? &mem_blocks[c->next - 1] : NULL) {
-        if (c->slab_idx == slab_idx || c->code_block == (uint32_t) code_block)
+        if (c->slab_idx == slab_idx)
             return true;
     }
     return false;
 }
 
 static int
-reclaim_cold_slab(mem_block_t *protected_parent, int protected_code_block)
+reclaim_cold_slab(mem_block_t *protected_parent)
 {
     int      victim_idx = -1;
     uint64_t best_cost  = UINT64_MAX;
@@ -209,7 +209,7 @@ reclaim_cold_slab(mem_block_t *protected_parent, int protected_code_block)
 
         if (slab->pinned || slab->in_free_list || (int) i == active_slab || slab->live_blocks == 0)
             continue;
-        if (slab_holds_block((uint16_t) i, protected_parent, protected_code_block))
+        if (slab_holds_block((uint16_t) i, protected_parent))
             continue;
 
         /* Favor zombie slabs with high dead-space (low live_bytes) and older
@@ -243,7 +243,7 @@ reclaim_cold_slab(mem_block_t *protected_parent, int protected_code_block)
 }
 
 static void
-select_active_slab(uint32_t min_bytes, bool force_new, mem_block_t *protected_parent, int protected_code_block)
+select_active_slab(uint32_t min_bytes, bool force_new, mem_block_t *protected_parent)
 {
     if (!force_new && active_slab >= 0) {
         mem_slab_t *cur = &mem_slabs[active_slab];
@@ -258,7 +258,7 @@ select_active_slab(uint32_t min_bytes, bool force_new, mem_block_t *protected_pa
 
     int next = slab_pop_free();
     if (next < 0)
-        next = reclaim_cold_slab(protected_parent, protected_code_block);
+        next = reclaim_cold_slab(protected_parent);
     if (next < 0)
         fatal("Out of executable codegen slabs!\n");
 
@@ -337,7 +337,7 @@ codegen_allocator_allocate(mem_block_t *parent, int code_block)
 {
     uint32_t min_bytes = parent ? CODEGEN_SLAB_SIZE : CODEGEN_RESERVE_MIN;
 
-    select_active_slab(min_bytes, parent != NULL, parent, code_block);
+    select_active_slab(min_bytes, parent != NULL, parent);
 
     while (!mem_block_free_list)
         codegen_delete_random_block(1);
