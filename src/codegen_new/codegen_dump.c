@@ -10,6 +10,7 @@
 #include <86box/mem.h>
 #include <86box/plat.h>
 #include <86box/plat_unused.h>
+#include <86box/thread.h>
 #include <86box/video.h>
 
 #include "x86.h"
@@ -30,6 +31,25 @@ static FILE    *perf_map_fp           = NULL;
 static int      dump_active           = 0;
 static int      perf_map_active       = 0;
 static uint32_t compile_seq_counter   = 0;
+static mutex_t *dump_mutex            = NULL;
+
+static inline void
+dump_lock(void)
+{
+    if (dump_mutex)
+        thread_wait_mutex(dump_mutex);
+}
+
+static inline void
+dump_unlock(void)
+{
+    if (dump_mutex)
+        thread_release_mutex(dump_mutex);
+}
+
+static void codegen_dump_close_locked(void);
+static int  codegen_dump_start_locked(const char *path, uint64_t min_exec);
+static void codegen_dump_exec_block_locked(codeblock_t *block, uint8_t invalidate_reason);
 
 bdump_host_profile_t codegen_host_profile             = {0};
 int                  codegen_profile_active           = 0;
@@ -63,6 +83,7 @@ static uint64_t            hang_window_entries        = 0;
 static uint64_t            hang_seen_bitmap[(BLOCK_SIZE + 63) / 64];
 static uint32_t            hang_last_unique_blocks    = 0;
 static volatile sig_atomic_t hang_triggered           = 0;
+static volatile sig_atomic_t hang_signal_pending      = 0;
 
 static void codegen_trigger_hang(uint8_t reason, codeblock_t *trigger_blk, int from_signal);
 static void codegen_hang_sig_handler(int sig);
@@ -71,7 +92,7 @@ static bdump_rt_sample_t *rt_sample_series            = NULL;
 static uint32_t           rt_sample_capacity          = 0;
 static uint32_t           rt_sample_cumulative_ms     = 0;
 
-#define MAX_DUMP_CHUNKS 32
+#define MAX_DUMP_CHUNKS 128
 typedef struct dump_chunk_t {
     const uint8_t *ptr;
     uint32_t       len;
@@ -160,7 +181,7 @@ static const bdump_symbol_entry_t cpu_state_symbols[] = {
 int
 codegen_dump_is_active(void)
 {
-    return dump_active;
+    return __atomic_load_n(&dump_active, __ATOMIC_ACQUIRE);
 }
 
 int
@@ -172,6 +193,9 @@ codegen_dump_perf_map_active(void)
 void
 codegen_dump_init(void)
 {
+    if (!dump_mutex)
+        dump_mutex = thread_create_mutex();
+
     const char *dump_path   = getenv("BOX86_DUMP_BLOCKS");
     const char *perf_env    = getenv("BOX86_PERF_MAP");
     const char *pc_env      = getenv("BOX86_DUMP_PC");
@@ -246,7 +270,6 @@ codegen_dump_init(void)
     if (dump_path && dump_path[0]) {
         dump_fp = fopen(dump_path, "wb");
         if (dump_fp) {
-            dump_active = 1;
             pclog("codegen_dump: writing binary block trace to %s\n", dump_path);
 
             bdump_file_header_t hdr;
@@ -268,11 +291,7 @@ codegen_dump_init(void)
             }
 
             flight_recorder_enabled = 1;
-            if (!hang_env || !hang_env[0]) {
-                /* Enable automatic hang detection by default when block dumping is active */
-                codegen_hang_detect_active = 1;
-                hang_spin_limit            = 50000000ULL;
-            }
+            __atomic_store_n(&dump_active, 1, __ATOMIC_RELEASE);
         }
     }
 
@@ -667,8 +686,8 @@ codegen_stats_write_json(const char *path)
     return 0;
 }
 
-void
-codegen_dump_close(void)
+static void
+codegen_dump_close_locked(void)
 {
     if (stats_json_path[0]) {
         codegen_stats_write_json(stats_json_path);
@@ -679,11 +698,13 @@ codegen_dump_close(void)
         stats_print_on_exit = 0;
     }
     if (dump_active && dump_fp) {
+        __atomic_store_n(&dump_active, 0, __ATOMIC_RELEASE);
+
         /* Flush active blocks as VM exit records (reason = 0) */
         if (codeblock) {
             for (uint32_t c = 0; c < BLOCK_SIZE; c++) {
                 if (codeblock[c].valid && (codeblock[c].flags & CODEBLOCK_WAS_RECOMPILED)) {
-                    codegen_dump_exec_block(&codeblock[c], 0);
+                    codegen_dump_exec_block_locked(&codeblock[c], 0);
                 }
             }
         }
@@ -708,9 +729,9 @@ codegen_dump_close(void)
             fflush(dump_fp);
         }
 
+        fflush(dump_fp);
         fclose(dump_fp);
-        dump_fp     = NULL;
-        dump_active = 0;
+        dump_fp = NULL;
     }
 
     if (rt_sample_series) {
@@ -718,6 +739,13 @@ codegen_dump_close(void)
         rt_sample_series   = NULL;
         rt_sample_capacity = 0;
     }
+    codegen_host_profile.rt_series_len        = 0;
+    codegen_host_profile.rt_sample_count      = 0;
+    codegen_host_profile.rt_speed_min         = 0;
+    codegen_host_profile.rt_speed_max         = 0;
+    codegen_host_profile.rt_speed_sum         = 0;
+    codegen_host_profile.rt_samples_below_100 = 0;
+    rt_sample_cumulative_ms                   = 0;
 
     if (perf_map_active && perf_map_fp) {
         fclose(perf_map_fp);
@@ -726,18 +754,26 @@ codegen_dump_close(void)
     }
 }
 
-int
-codegen_dump_start(const char *path, uint64_t min_exec)
+void
+codegen_dump_close(void)
+{
+    dump_lock();
+    codegen_dump_close_locked();
+    dump_unlock();
+}
+
+static int
+codegen_dump_start_locked(const char *path, uint64_t min_exec)
 {
     if (dump_active)
-        codegen_dump_stop();
+        codegen_dump_close_locked();
 
-    dump_fp = fopen(path, "wb");
-    if (!dump_fp) {
+    FILE *fp = fopen(path, "wb");
+    if (!fp) {
         pclog("codegen_dump: failed to open %s for writing\n", path);
         return 0;
     }
-    dump_active = 1;
+    dump_fp       = fp;
     dump_min_exec = min_exec;
     pclog("codegen_dump: writing binary block trace to %s\n", path);
 
@@ -759,20 +795,31 @@ codegen_dump_start(const char *path, uint64_t min_exec)
         buffered_blocks = calloc(BLOCK_SIZE, sizeof(buffered_block_t));
     }
 
-    flight_recorder_enabled    = 1;
-    codegen_hang_detect_active = 1;
-    if (hang_spin_limit == 0)
-        hang_spin_limit = 50000000ULL;
+    flight_recorder_enabled = 1;
+    __atomic_store_n(&dump_active, 1, __ATOMIC_RELEASE);
 
     return 1;
+}
+
+int
+codegen_dump_start(const char *path, uint64_t min_exec)
+{
+    dump_lock();
+    int ret = codegen_dump_start_locked(path, min_exec);
+    dump_unlock();
+    return ret;
 }
 
 void
 codegen_dump_stop(void)
 {
-    if (!dump_active)
+    dump_lock();
+    if (!dump_active) {
+        dump_unlock();
         return;
-    codegen_dump_close();
+    }
+    codegen_dump_close_locked();
+    dump_unlock();
     pclog("codegen_dump: closed trace file\n");
 }
 
@@ -781,6 +828,7 @@ codegen_dump_trigger_t codegen_trigger = { 0 };
 void
 codegen_trigger_arm(const codegen_dump_trigger_t *trig)
 {
+    dump_lock();
     if (trig) {
         memcpy(&codegen_trigger, trig, sizeof(codegen_dump_trigger_t));
         codegen_trigger.armed = 1;
@@ -790,13 +838,16 @@ codegen_trigger_arm(const codegen_dump_trigger_t *trig)
               codegen_trigger.type, codegen_trigger.pattern,
               codegen_trigger.pc_start, codegen_trigger.pc_end);
     }
+    dump_unlock();
 }
 
 void
 codegen_trigger_disarm(void)
 {
+    dump_lock();
     codegen_trigger.armed = 0;
     codegen_trigger.triggered = 0;
+    dump_unlock();
     pclog("codegen_trigger: disarmed\n");
 }
 
@@ -822,11 +873,12 @@ codegen_strcasestr(const char *haystack, const char *needle)
 void
 codegen_trigger_check_exec(const char *filename)
 {
-    if (!codegen_trigger.armed || codegen_trigger.triggered)
+    dump_lock();
+    if (!codegen_trigger.armed || codegen_trigger.triggered ||
+        codegen_trigger.type != TRIGGER_EXEC_NAME) {
+        dump_unlock();
         return;
-
-    if (codegen_trigger.type != TRIGGER_EXEC_NAME)
-        return;
+    }
 
     if (codegen_strcasestr(filename, codegen_trigger.pattern)) {
         pclog("codegen_trigger: matched exec '%s' (pattern: '%s')!\n", filename, codegen_trigger.pattern);
@@ -834,19 +886,23 @@ codegen_trigger_check_exec(const char *filename)
         codegen_trigger.blocks_dumped_since_trigger = 0;
 
         if (codegen_trigger.output_path[0]) {
-            codegen_dump_start(codegen_trigger.output_path, 0);
+            codegen_dump_start_locked(codegen_trigger.output_path, 0);
         }
         if (codegen_trigger.take_screenshot) {
             monitors[0].mon_screenshots_raw++;
         }
     }
+    dump_unlock();
 }
 
 void
 codegen_trigger_check_block(codeblock_t *block)
 {
-    if (!codegen_trigger.armed || !block)
+    dump_lock();
+    if (!codegen_trigger.armed || !block) {
+        dump_unlock();
         return;
+    }
 
     if (codegen_trigger.triggered) {
         if (codegen_trigger.max_blocks > 0) {
@@ -854,10 +910,11 @@ codegen_trigger_check_block(codeblock_t *block)
             if (codegen_trigger.blocks_dumped_since_trigger >= codegen_trigger.max_blocks) {
                 pclog("codegen_trigger: reached max_blocks (%" PRIu64 "), stopping dump\n",
                       codegen_trigger.max_blocks);
-                codegen_dump_stop();
+                codegen_dump_close_locked();
                 codegen_trigger.armed = 0;
             }
         }
+        dump_unlock();
         return;
     }
 
@@ -868,34 +925,46 @@ codegen_trigger_check_block(codeblock_t *block)
             codegen_trigger.triggered = 1;
             codegen_trigger.blocks_dumped_since_trigger = 0;
             if (codegen_trigger.output_path[0])
-                codegen_dump_start(codegen_trigger.output_path, 0);
+                codegen_dump_start_locked(codegen_trigger.output_path, 0);
             if (codegen_trigger.take_screenshot)
                 monitors[0].mon_screenshots_raw++;
         }
     } else if (codegen_trigger.type == TRIGGER_BYTE_PATTERN) {
         if (codegen_trigger.byte_len > 0 && codegen_trigger.byte_len <= 32) {
             uint8_t bytes[32];
-            for (uint32_t i = 0; i < codegen_trigger.byte_len; i++)
-                bytes[i] = readmembl(block->pc + i);
-
-            int match = 1;
+            int     can_read = 1;
+            /* Use direct readlookup2 inspection so triggers never cause #PF/MMIO/cycle side effects */
             for (uint32_t i = 0; i < codegen_trigger.byte_len; i++) {
-                if ((bytes[i] & codegen_trigger.byte_mask[i]) != codegen_trigger.byte_pattern[i]) {
-                    match = 0;
+                uint32_t  lin = block->pc + i;
+                uintptr_t ptr = readlookup2[lin >> 12];
+                if (ptr == (uintptr_t) -1) {
+                    can_read = 0;
                     break;
                 }
+                bytes[i] = *(const uint8_t *) (ptr + lin);
             }
-            if (match) {
-                pclog("codegen_trigger: matched byte pattern at PC 0x%08x!\n", block->pc);
-                codegen_trigger.triggered = 1;
-                codegen_trigger.blocks_dumped_since_trigger = 0;
-                if (codegen_trigger.output_path[0])
-                    codegen_dump_start(codegen_trigger.output_path, 0);
-                if (codegen_trigger.take_screenshot)
-                    monitors[0].mon_screenshots_raw++;
+
+            if (can_read) {
+                int match = 1;
+                for (uint32_t i = 0; i < codegen_trigger.byte_len; i++) {
+                    if ((bytes[i] & codegen_trigger.byte_mask[i]) != codegen_trigger.byte_pattern[i]) {
+                        match = 0;
+                        break;
+                    }
+                }
+                if (match) {
+                    pclog("codegen_trigger: matched byte pattern at PC 0x%08x!\n", block->pc);
+                    codegen_trigger.triggered = 1;
+                    codegen_trigger.blocks_dumped_since_trigger = 0;
+                    if (codegen_trigger.output_path[0])
+                        codegen_dump_start_locked(codegen_trigger.output_path, 0);
+                    if (codegen_trigger.take_screenshot)
+                        monitors[0].mon_screenshots_raw++;
+                }
             }
         }
     }
+    dump_unlock();
 }
 
 void
@@ -975,8 +1044,14 @@ codegen_dump_compile_block(codeblock_t *block, ir_data_t *ir,
                            const uint16_t *uop_host_starts, const uint16_t *uop_host_body_starts,
                            const uint16_t *uop_host_ends)
 {
-    if (!dump_active || !dump_fp || !block || !ir)
+    if (!__atomic_load_n(&dump_active, __ATOMIC_ACQUIRE) || !block || !ir)
         return;
+
+    dump_lock();
+    if (!dump_active || !dump_fp) {
+        dump_unlock();
+        return;
+    }
 
     block->compile_seq       = 0;
     block->exec_count        = 0;
@@ -984,10 +1059,14 @@ codegen_dump_compile_block(codeblock_t *block, ir_data_t *ir,
     block->host_tsc_callouts = 0;
 
     /* Address filters */
-    if (dump_pc_filter && (block->pc < dump_pc_start || block->pc > dump_pc_end))
+    if (dump_pc_filter && (block->pc < dump_pc_start || block->pc > dump_pc_end)) {
+        dump_unlock();
         return;
-    if (dump_phys_filter && (block->phys < dump_phys_start || block->phys > dump_phys_end))
+    }
+    if (dump_phys_filter && (block->phys < dump_phys_start || block->phys > dump_phys_end)) {
+        dump_unlock();
         return;
+    }
 
     block->compile_seq = ++compile_seq_counter;
 
@@ -995,6 +1074,8 @@ codegen_dump_compile_block(codeblock_t *block, ir_data_t *ir,
 
     /* Calculate guest bytes length from instruction spans */
     uint16_t insn_count = block->ins;
+    if (insn_count > MAX_INSTRUCTION_COUNT)
+        insn_count = MAX_INSTRUCTION_COUNT;
     uint16_t guest_bytes_len = 0;
     uint8_t  resolved_lens[MAX_INSTRUCTION_COUNT];
 
@@ -1014,15 +1095,18 @@ codegen_dump_compile_block(codeblock_t *block, ir_data_t *ir,
     if (guest_bytes_len == 0)
         guest_bytes_len = 1;
 
-    /* Allocate temporary guest bytes buffer */
-    uint8_t *guest_bytes = malloc(guest_bytes_len);
-    if (!guest_bytes)
+    /* Zero-allocate temporary guest bytes and spans buffers */
+    uint8_t *guest_bytes = calloc(1, guest_bytes_len);
+    if (!guest_bytes) {
+        dump_unlock();
         return;
+    }
 
-    uint16_t curr_off = 0;
-    bdump_insn_span_t *spans = malloc(insn_count * sizeof(bdump_insn_span_t));
+    uint16_t           curr_off = 0;
+    bdump_insn_span_t *spans    = calloc(insn_count ? insn_count : 1, sizeof(bdump_insn_span_t));
     if (!spans) {
         free(guest_bytes);
+        dump_unlock();
         return;
     }
 
@@ -1046,6 +1130,7 @@ codegen_dump_compile_block(codeblock_t *block, ir_data_t *ir,
     if (!uops) {
         free(spans);
         free(guest_bytes);
+        dump_unlock();
         return;
     }
 
@@ -1069,7 +1154,10 @@ codegen_dump_compile_block(codeblock_t *block, ir_data_t *ir,
         uops[c].host_end_off   = uop_host_ends ? uop_host_ends[c] : 0;
     }
 
-    uint16_t host_len = (dump_cum_offset > 0xffff) ? 0xffff : (uint16_t) dump_cum_offset;
+    uint32_t recorded_host_bytes = 0;
+    for (int i = 0; i < dump_chunk_count; i++)
+        recorded_host_bytes += dump_chunks[i].len;
+    uint16_t       host_len        = (recorded_host_bytes > 0xffffu) ? 0xffffu : (uint16_t) recorded_host_bytes;
     const uint8_t *first_chunk_ptr = (dump_chunk_count > 0) ? dump_chunks[0].ptr : NULL;
 
     bdump_compile_record_t rec;
@@ -1140,18 +1228,18 @@ codegen_dump_compile_block(codeblock_t *block, ir_data_t *ir,
             fwrite(dump_chunks[i].ptr, 1, to_write, dump_fp);
             written += to_write;
         }
-        fflush(dump_fp);
     }
 
+    dump_unlock();
     free(uops);
     free(spans);
     free(guest_bytes);
 }
 
-void
-codegen_dump_exec_block(codeblock_t *block, uint8_t invalidate_reason)
+static void
+codegen_dump_exec_block_locked(codeblock_t *block, uint8_t invalidate_reason)
 {
-    if (!dump_active || !dump_fp || !block || block->compile_seq == 0)
+    if (!dump_fp || !block || block->compile_seq == 0)
         return;
 
     uint32_t block_nr = (codeblock) ? (uint32_t) (block - codeblock) : 0;
@@ -1180,7 +1268,6 @@ codegen_dump_exec_block(codeblock_t *block, uint8_t invalidate_reason)
             exec_rec.link1_target_blk  = block->links[1].target_block;
 
             fwrite(&exec_rec, sizeof(exec_rec), 1, dump_fp);
-            fflush(dump_fp);
         }
 
         free(buffered_blocks[block_nr].data);
@@ -1203,9 +1290,20 @@ codegen_dump_exec_block(codeblock_t *block, uint8_t invalidate_reason)
         exec_rec.link1_target_blk  = block->links[1].target_block;
 
         fwrite(&exec_rec, sizeof(exec_rec), 1, dump_fp);
-        fflush(dump_fp);
         block->compile_seq = 0;
     }
+}
+
+void
+codegen_dump_exec_block(codeblock_t *block, uint8_t invalidate_reason)
+{
+    if (!__atomic_load_n(&dump_active, __ATOMIC_ACQUIRE) || !block || block->compile_seq == 0)
+        return;
+
+    dump_lock();
+    if (dump_active && dump_fp)
+        codegen_dump_exec_block_locked(block, invalidate_reason);
+    dump_unlock();
 }
 
 static uint32_t
@@ -1282,6 +1380,7 @@ codegen_trigger_hang(uint8_t reason, codeblock_t *trigger_blk, int from_signal)
     fprintf(stderr, "================================================================================\n");
     fflush(stderr);
 
+    dump_lock();
     if (dump_active && dump_fp) {
         /* Force-flush any buffered blocks that participated in the flight recorder even if < dump_min_exec */
         if (dump_min_exec > 0 && buffered_blocks && codeblock) {
@@ -1297,7 +1396,7 @@ codegen_trigger_hang(uint8_t reason, codeblock_t *trigger_blk, int from_signal)
         if (codeblock) {
             for (uint32_t c = 0; c < BLOCK_SIZE; c++) {
                 if (codeblock[c].valid && (codeblock[c].flags & CODEBLOCK_WAS_RECOMPILED)) {
-                    codegen_dump_exec_block(&codeblock[c], 0);
+                    codegen_dump_exec_block_locked(&codeblock[c], 0);
                 }
             }
         }
@@ -1318,11 +1417,12 @@ codegen_trigger_hang(uint8_t reason, codeblock_t *trigger_blk, int from_signal)
             fwrite(ordered_trace, sizeof(bdump_trace_entry_t), trace_count, dump_fp);
         }
         fflush(dump_fp);
-        codegen_dump_close();
+        codegen_dump_close_locked();
     }
+    dump_unlock();
 
-    if (from_signal)
-        _exit(130);
+    if (from_signal || reason == BDUMP_HANG_SIGNAL_ABORT)
+        exit(130);
     else
         exit(1);
 }
@@ -1330,13 +1430,22 @@ codegen_trigger_hang(uint8_t reason, codeblock_t *trigger_blk, int from_signal)
 static void
 codegen_hang_sig_handler(int sig)
 {
-    (void) sig;
-    codegen_trigger_hang(BDUMP_HANG_SIGNAL_ABORT, codegen_current_executing_block, 1);
+    if (hang_signal_pending)
+        _exit(128 + sig);
+    hang_signal_pending = 1;
+#ifndef _WIN32
+    static const char msg[] = "\n[86Box] Signal received; flushing dynarec report on safe point (Ctrl+C again to exit immediately)\n";
+    ssize_t           unused_wr = write(STDERR_FILENO, msg, sizeof(msg) - 1);
+    (void) unused_wr;
+#endif
 }
 
 void
 codegen_dump_enter_block(codeblock_t *block)
 {
+    if (hang_signal_pending)
+        codegen_trigger_hang(BDUMP_HANG_SIGNAL_ABORT, codegen_current_executing_block, 0);
+
     if (!block)
         return;
 
@@ -1424,12 +1533,16 @@ void
 codegen_dump_notify_idle(void)
 {
     hang_spin_iterations = 0;
+    if (hang_signal_pending)
+        codegen_trigger_hang(BDUMP_HANG_SIGNAL_ABORT, codegen_current_executing_block, 0);
 }
 
 void
 codegen_dump_notify_event(void)
 {
     hang_chained_streak = 0;
+    if (hang_signal_pending)
+        codegen_trigger_hang(BDUMP_HANG_SIGNAL_ABORT, codegen_current_executing_block, 0);
 }
 
 void
@@ -1570,20 +1683,23 @@ codegen_profile_record_helper_tsc(uint64_t elapsed)
 void
 codegen_dump_record_rt_sample(int speed_percent, int fps, uint32_t elapsed_ms)
 {
+    uint32_t sp = (speed_percent < 0) ? 0u : (uint32_t) speed_percent;
+
+    dump_lock();
     rt_sample_cumulative_ms += elapsed_ms;
 
     if (codegen_host_profile.rt_sample_count == 0) {
-        codegen_host_profile.rt_speed_min = (uint32_t) (speed_percent < 0 ? 0 : speed_percent);
-        codegen_host_profile.rt_speed_max = (uint32_t) (speed_percent < 0 ? 0 : speed_percent);
+        codegen_host_profile.rt_speed_min = sp;
+        codegen_host_profile.rt_speed_max = sp;
     } else {
-        if ((uint32_t) speed_percent < codegen_host_profile.rt_speed_min)
-            codegen_host_profile.rt_speed_min = (uint32_t) (speed_percent < 0 ? 0 : speed_percent);
-        if ((uint32_t) speed_percent > codegen_host_profile.rt_speed_max)
-            codegen_host_profile.rt_speed_max = (uint32_t) (speed_percent < 0 ? 0 : speed_percent);
+        if (sp < codegen_host_profile.rt_speed_min)
+            codegen_host_profile.rt_speed_min = sp;
+        if (sp > codegen_host_profile.rt_speed_max)
+            codegen_host_profile.rt_speed_max = sp;
     }
 
     codegen_host_profile.rt_sample_count++;
-    codegen_host_profile.rt_speed_sum += (uint64_t) (speed_percent < 0 ? 0 : speed_percent);
+    codegen_host_profile.rt_speed_sum += (uint64_t) sp;
     if (speed_percent < 100)
         codegen_host_profile.rt_samples_below_100++;
 
@@ -1599,8 +1715,9 @@ codegen_dump_record_rt_sample(int speed_percent, int fps, uint32_t elapsed_ms)
         if (rt_sample_series && codegen_host_profile.rt_series_len < rt_sample_capacity) {
             bdump_rt_sample_t *s = &rt_sample_series[codegen_host_profile.rt_series_len++];
             s->elapsed_ms    = rt_sample_cumulative_ms;
-            s->speed_percent = (uint16_t) (speed_percent < 0 ? 0 : (speed_percent > 65535 ? 65535 : speed_percent));
+            s->speed_percent = (uint16_t) (sp > 65535u ? 65535u : sp);
             s->fps           = (uint16_t) (fps < 0 ? 0 : (fps > 65535 ? 65535 : fps));
         }
     }
+    dump_unlock();
 }

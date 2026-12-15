@@ -657,7 +657,14 @@ IPCServer::handleDynarecGetStats(const QJsonObject &params, QString &errorMsg)
     res[QStringLiteral("stats")] = stats;
 
     if (params.value(QStringLiteral("reset")).toBool()) {
+        int was_paused = dopause;
+        if (!was_paused)
+            do_pause(1);
+
         codegen_stats_reset();
+
+        if (!was_paused)
+            do_pause(0);
         res[QStringLiteral("reset_performed")] = true;
     }
     return res;
@@ -814,7 +821,14 @@ IPCServer::handleDynarecArmTrigger(const QJsonObject &params, QString &errorMsg)
     trig.max_blocks = params.value(QStringLiteral("max_blocks")).toVariant().toULongLong();
     trig.take_screenshot = params.value(QStringLiteral("take_screenshot")).toBool(false) ? 1 : 0;
 
+    int was_paused = dopause;
+    if (!was_paused)
+        do_pause(1);
+
     codegen_trigger_arm(&trig);
+
+    if (!was_paused)
+        do_pause(0);
 
     QJsonObject res;
     res[QStringLiteral("status")]  = QStringLiteral("armed");
@@ -831,7 +845,14 @@ QJsonObject
 IPCServer::handleDynarecDisarmTrigger(const QJsonObject &/*params*/, QString &errorMsg)
 {
 #ifdef USE_NEW_DYNAREC
+    int was_paused = dopause;
+    if (!was_paused)
+        do_pause(1);
+
     codegen_trigger_disarm();
+
+    if (!was_paused)
+        do_pause(0);
     QJsonObject res;
     res[QStringLiteral("status")] = QStringLiteral("disarmed");
     return res;
