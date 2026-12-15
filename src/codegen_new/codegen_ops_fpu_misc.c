@@ -572,7 +572,7 @@ jit_fpu_write_env(uint32_t seg_base, uint32_t *eaaddr, uint32_t op_32)
 {
     cpu_state.npxs = (cpu_state.npxs & ~(7 << 11)) | ((cpu_state.TOP & 7) << 11);
 
-    switch ((cr0 & 1) | (op_32 & 0x100)) {
+    switch ((((cr0 & 1) && !(cpu_state.eflags & VM_FLAG)) ? 1 : 0) | (op_32 & 0x100)) {
         case 0x000: {
             const uint32_t linear_pc = cpu_state.fpu_cs + cpu_state.fpu_pc;
             const uint32_t linear_ea = cpu_state.fpu_ds + cpu_state.fpu_ea;
@@ -640,15 +640,45 @@ DEFINE_JIT_FPU_MEM_WRAPPER(fstenv)
 static inline int
 jit_frstor_body(uint32_t seg_base, uint32_t eaaddr, uint32_t op_32)
 {
-    if (jit_fpu_read_env(seg_base, &eaaddr, op_32))
+    uint16_t cw, sw, tag;
+    uint32_t reg_ea = eaaddr;
+    uint64_t raw_lo[8];
+    uint16_t raw_hi[8];
+
+    if (op_32 & 0x100) {
+        cw      = readmemw(seg_base, reg_ea);
+        sw      = readmemw(seg_base, reg_ea + 4);
+        tag     = readmemw(seg_base, reg_ea + 8);
+        reg_ea += 28;
+    } else {
+        cw      = readmemw(seg_base, reg_ea);
+        sw      = readmemw(seg_base, reg_ea + 2);
+        tag     = readmemw(seg_base, reg_ea + 4);
+        reg_ea += 14;
+    }
+    if (cpu_state.abrt)
         return 1;
 
     for (int i = 0; i < 8; i++) {
-        int reg = (cpu_state.TOP + i) & 7;
-        cpu_state.MM[reg].q  = readmemq(seg_base, eaaddr);
-        cpu_state.MM_w4[reg] = readmemw(seg_base, eaaddr + 8);
+        raw_lo[i] = readmemq(seg_base, reg_ea);
         if (cpu_state.abrt)
             return 1;
+        raw_hi[i] = readmemw(seg_base, reg_ea + 8);
+        if (cpu_state.abrt)
+            return 1;
+        reg_ea += 10;
+    }
+
+    /* Commit FPU state only after all reads succeed without #PF/#GP */
+    cpu_state.npxs = sw;
+    x87_settag(tag);
+    cpu_state.TOP = (cpu_state.npxs >> 11) & 7;
+    jit_set_cw_and_refresh(cw);
+
+    for (int i = 0; i < 8; i++) {
+        int reg = (cpu_state.TOP + i) & 7;
+        cpu_state.MM[reg].q  = raw_lo[i];
+        cpu_state.MM_w4[reg] = raw_hi[i];
         if (cpu_state.MM_w4[reg] == 0x5555) {
             cpu_state.tag[reg] = TAG_VALID | TAG_UINT64;
             cpu_state.ST[reg]  = (double) cpu_state.MM[reg].q;
@@ -659,7 +689,6 @@ jit_frstor_body(uint32_t seg_base, uint32_t eaaddr, uint32_t op_32)
             test.begin          = cpu_state.MM_w4[reg];
             cpu_state.ST[reg]   = x87_from80(&test);
         }
-        eaaddr += 10;
     }
 
     cpu_state.ismmx = 0;

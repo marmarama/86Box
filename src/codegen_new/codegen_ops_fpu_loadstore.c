@@ -89,6 +89,8 @@ static inline int
 jit_fbld_body(uint32_t seg_base, uint32_t eaaddr)
 {
     uint64_t load_reg_lo = readmemq(seg_base, eaaddr);
+    if (cpu_state.abrt)
+        return 1;
     uint16_t load_reg_hi = readmemw(seg_base, eaaddr + 8);
     int64_t  load_val    = 0;
     uint64_t power       = 1;

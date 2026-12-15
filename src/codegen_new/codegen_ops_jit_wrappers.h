@@ -150,171 +150,167 @@ jit_popfd(uint32_t templ)
     }
 }
 
-static JIT_WRAPPER void
+static inline int
+jit_verr_body(uint16_t sel)
+{
+    if ((cr0 & 1) && !(cpu_state.eflags & VM_FLAG) && (sel & 0xfffc)) {
+        int valid = (uint32_t) ((sel & ~7) | 7) <= ((sel & 4) ? ldt.limit : gdt.limit);
+        if (valid) {
+            cpl_override  = 1;
+            uint16_t desc = readmemw(0, ((sel & 4) ? ldt.base : gdt.base) + (sel & ~7) + 4);
+            cpl_override  = 0;
+            if (cpu_state.abrt)
+                return 1;
+            if (!(desc & 0x1000))
+                valid = 0;
+            if ((desc & 0xC00) != 0xC00) {
+                int dpl = (desc >> 13) & 3;
+                if (dpl < CPL || dpl < (sel & 3))
+                    valid = 0;
+            }
+            if ((desc & 0x0800) && !(desc & 0x0200))
+                valid = 0;
+            flags_rebuild();
+            cpu_state.flags &= ~Z_FLAG;
+            if (valid)
+                cpu_state.flags |= Z_FLAG;
+            cpu_state.flags_op = FLAGS_UNKNOWN;
+            return 0;
+        }
+    }
+    flags_rebuild();
+    cpu_state.flags &= ~Z_FLAG;
+    cpu_state.flags_op = FLAGS_UNKNOWN;
+    return 0;
+}
+
+static JIT_WRAPPER int
 jit_verr(uint32_t sel_val)
 {
     uint16_t sel = (uint16_t) sel_val;
     if (codegen_profile_active) {
-        uint64_t t0 = host_rdtsc();
-        flags_rebuild();
-        cpu_state.flags &= ~Z_FLAG;
-        if ((cr0 & 1) && (sel & 0xfffc)) {
-            cpl_override = 1;
-            int valid = (sel & ~7) < ((sel & 4) ? ldt.limit : gdt.limit);
-            uint16_t desc = readmemw(0, ((sel & 4) ? ldt.base : gdt.base) + (sel & ~7) + 4);
-            cpl_override = 0;
-            if (!cpu_state.abrt) {
-                if (!(desc & 0x1000))
-                    valid = 0;
-                if ((desc & 0xC00) != 0xC00) {
-                    int dpl = (desc >> 13) & 3;
-                    if (dpl < CPL || dpl < (sel & 3))
-                        valid = 0;
-                }
-                if ((desc & 0x0800) && !(desc & 0x0200))
-                    valid = 0;
-                if (valid)
-                    cpu_state.flags |= Z_FLAG;
-            }
-        }
-        cpu_state.flags_op = FLAGS_UNKNOWN;
+        uint64_t t0  = host_rdtsc();
+        int      ret = jit_verr_body(sel);
         codegen_profile_record_helper_tsc(host_rdtsc() - t0);
-    } else {
-        flags_rebuild();
-        cpu_state.flags &= ~Z_FLAG;
-        if ((cr0 & 1) && (sel & 0xfffc)) {
-            cpl_override = 1;
-            int valid = (sel & ~7) < ((sel & 4) ? ldt.limit : gdt.limit);
-            uint16_t desc = readmemw(0, ((sel & 4) ? ldt.base : gdt.base) + (sel & ~7) + 4);
-            cpl_override = 0;
-            if (!cpu_state.abrt) {
-                if (!(desc & 0x1000))
-                    valid = 0;
-                if ((desc & 0xC00) != 0xC00) {
-                    int dpl = (desc >> 13) & 3;
-                    if (dpl < CPL || dpl < (sel & 3))
-                        valid = 0;
-                }
-                if ((desc & 0x0800) && !(desc & 0x0200))
-                    valid = 0;
-                if (valid)
-                    cpu_state.flags |= Z_FLAG;
-            }
-        }
-        cpu_state.flags_op = FLAGS_UNKNOWN;
+        return ret;
     }
+    return jit_verr_body(sel);
 }
 
-static JIT_WRAPPER void
+static inline int
+jit_verw_body(uint16_t sel)
+{
+    if ((cr0 & 1) && !(cpu_state.eflags & VM_FLAG) && (sel & 0xfffc)) {
+        int valid = (uint32_t) ((sel & ~7) | 7) <= ((sel & 4) ? ldt.limit : gdt.limit);
+        if (valid) {
+            cpl_override  = 1;
+            uint16_t desc = readmemw(0, ((sel & 4) ? ldt.base : gdt.base) + (sel & ~7) + 4);
+            cpl_override  = 0;
+            if (cpu_state.abrt)
+                return 1;
+            if (!(desc & 0x1000))
+                valid = 0;
+            int dpl = (desc >> 13) & 3;
+            if (dpl < CPL || dpl < (sel & 3))
+                valid = 0;
+            if (desc & 0x0800)
+                valid = 0;
+            if (!(desc & 0x0200))
+                valid = 0;
+            flags_rebuild();
+            cpu_state.flags &= ~Z_FLAG;
+            if (valid)
+                cpu_state.flags |= Z_FLAG;
+            cpu_state.flags_op = FLAGS_UNKNOWN;
+            return 0;
+        }
+    }
+    flags_rebuild();
+    cpu_state.flags &= ~Z_FLAG;
+    cpu_state.flags_op = FLAGS_UNKNOWN;
+    return 0;
+}
+
+static JIT_WRAPPER int
 jit_verw(uint32_t sel_val)
 {
     uint16_t sel = (uint16_t) sel_val;
     if (codegen_profile_active) {
-        uint64_t t0 = host_rdtsc();
-        flags_rebuild();
-        cpu_state.flags &= ~Z_FLAG;
-        if ((cr0 & 1) && (sel & 0xfffc)) {
-            cpl_override = 1;
-            int valid = (sel & ~7) < ((sel & 4) ? ldt.limit : gdt.limit);
-            uint16_t desc = readmemw(0, ((sel & 4) ? ldt.base : gdt.base) + (sel & ~7) + 4);
-            cpl_override = 0;
-            if (!cpu_state.abrt) {
-                if (!(desc & 0x1000))
-                    valid = 0;
-                int dpl = (desc >> 13) & 3;
-                if (dpl < CPL || dpl < (sel & 3))
-                    valid = 0;
-                if (desc & 0x0800)
-                    valid = 0;
-                if (!(desc & 0x0200))
-                    valid = 0;
-                if (valid)
-                    cpu_state.flags |= Z_FLAG;
-            }
-        }
-        cpu_state.flags_op = FLAGS_UNKNOWN;
+        uint64_t t0  = host_rdtsc();
+        int      ret = jit_verw_body(sel);
         codegen_profile_record_helper_tsc(host_rdtsc() - t0);
-    } else {
-        flags_rebuild();
-        cpu_state.flags &= ~Z_FLAG;
-        if ((cr0 & 1) && (sel & 0xfffc)) {
-            cpl_override = 1;
-            int valid = (sel & ~7) < ((sel & 4) ? ldt.limit : gdt.limit);
+        return ret;
+    }
+    return jit_verw_body(sel);
+}
+
+static inline uint32_t
+jit_lar16_body(uint16_t sel)
+{
+    uint32_t ret = 0;
+    if ((cr0 & 1) && !(cpu_state.eflags & VM_FLAG) && (sel & 0xfffc)) {
+        int valid = (uint32_t) ((sel & ~7) | 7) <= ((sel & 4) ? ldt.limit : gdt.limit);
+        if (valid) {
+            cpl_override  = 1;
             uint16_t desc = readmemw(0, ((sel & 4) ? ldt.base : gdt.base) + (sel & ~7) + 4);
-            cpl_override = 0;
-            if (!cpu_state.abrt) {
-                if (!(desc & 0x1000))
-                    valid = 0;
+            cpl_override  = 0;
+            if (cpu_state.abrt)
+                return 0;
+            if ((desc & 0x1f00) == 0x000)
+                valid = 0;
+            if ((desc & 0x1f00) == 0x800)
+                valid = 0;
+            if ((desc & 0x1f00) == 0xa00)
+                valid = 0;
+            if ((desc & 0x1f00) == 0xd00)
+                valid = 0;
+            if ((desc & 0x1c00) < 0x1c00) {
                 int dpl = (desc >> 13) & 3;
                 if (dpl < CPL || dpl < (sel & 3))
                     valid = 0;
-                if (desc & 0x0800)
-                    valid = 0;
-                if (!(desc & 0x0200))
-                    valid = 0;
-                if (valid)
-                    cpu_state.flags |= Z_FLAG;
             }
+            flags_rebuild();
+            cpu_state.flags &= ~Z_FLAG;
+            if (valid) {
+                cpu_state.flags |= Z_FLAG;
+                ret = desc & 0xff00;
+            }
+            cpu_state.flags_op = FLAGS_UNKNOWN;
+            return ret;
         }
-        cpu_state.flags_op = FLAGS_UNKNOWN;
     }
+    flags_rebuild();
+    cpu_state.flags &= ~Z_FLAG;
+    cpu_state.flags_op = FLAGS_UNKNOWN;
+    return 0;
 }
 
 static JIT_WRAPPER uint32_t
 jit_lar16(uint32_t sel_val)
 {
     uint16_t sel = (uint16_t) sel_val;
-    uint32_t ret = 0;
     if (codegen_profile_active) {
-        uint64_t t0 = host_rdtsc();
-        flags_rebuild();
-        cpu_state.flags &= ~Z_FLAG;
-        if ((cr0 & 1) && (sel & 0xfffc)) {
-            int valid = (sel & ~7) < ((sel & 4) ? ldt.limit : gdt.limit);
-            uint16_t desc = 0;
-            if (valid) {
-                cpl_override = 1;
-                desc = readmemw(0, ((sel & 4) ? ldt.base : gdt.base) + (sel & ~7) + 4);
-                cpl_override = 0;
-                if (cpu_state.abrt) {
-                    codegen_profile_record_helper_tsc(host_rdtsc() - t0);
-                    return 0;
-                }
-            }
-            if ((desc & 0x1f00) == 0x000)
-                valid = 0;
-            if ((desc & 0x1f00) == 0x800)
-                valid = 0;
-            if ((desc & 0x1f00) == 0xa00)
-                valid = 0;
-            if ((desc & 0x1f00) == 0xd00)
-                valid = 0;
-            if ((desc & 0x1c00) < 0x1c00) /* Exclude conforming code segments */
-            {
-                int dpl = (desc >> 13) & 3;
-                if (dpl < CPL || dpl < (sel & 3))
-                    valid = 0;
-            }
-            if (valid) {
-                cpu_state.flags |= Z_FLAG;
-                ret = desc & 0xff00;
-            }
-        }
-        cpu_state.flags_op = FLAGS_UNKNOWN;
+        uint64_t t0  = host_rdtsc();
+        uint32_t ret = jit_lar16_body(sel);
         codegen_profile_record_helper_tsc(host_rdtsc() - t0);
-    } else {
-        flags_rebuild();
-        cpu_state.flags &= ~Z_FLAG;
-        if ((cr0 & 1) && (sel & 0xfffc)) {
-            int valid = (sel & ~7) < ((sel & 4) ? ldt.limit : gdt.limit);
-            uint16_t desc = 0;
-            if (valid) {
-                cpl_override = 1;
-                desc = readmemw(0, ((sel & 4) ? ldt.base : gdt.base) + (sel & ~7) + 4);
-                cpl_override = 0;
-                if (cpu_state.abrt)
-                    return 0;
-            }
+        return ret;
+    }
+    return jit_lar16_body(sel);
+}
+
+static inline uint32_t
+jit_lar32_body(uint16_t sel)
+{
+    uint32_t ret = 0;
+    if ((cr0 & 1) && !(cpu_state.eflags & VM_FLAG) && (sel & 0xfffc)) {
+        int valid = (uint32_t) ((sel & ~7) | 7) <= ((sel & 4) ? ldt.limit : gdt.limit);
+        if (valid) {
+            cpl_override    = 1;
+            uint32_t desc32 = readmeml(0, ((sel & 4) ? ldt.base : gdt.base) + (sel & ~7) + 4);
+            cpl_override    = 0;
+            if (cpu_state.abrt)
+                return 0;
+            uint16_t desc = (uint16_t) desc32;
             if ((desc & 0x1f00) == 0x000)
                 valid = 0;
             if ((desc & 0x1f00) == 0x800)
@@ -323,287 +319,161 @@ jit_lar16(uint32_t sel_val)
                 valid = 0;
             if ((desc & 0x1f00) == 0xd00)
                 valid = 0;
-            if ((desc & 0x1c00) < 0x1c00) /* Exclude conforming code segments */
-            {
+            if ((desc & 0x1c00) < 0x1c00) {
                 int dpl = (desc >> 13) & 3;
                 if (dpl < CPL || dpl < (sel & 3))
                     valid = 0;
             }
+            flags_rebuild();
+            cpu_state.flags &= ~Z_FLAG;
             if (valid) {
                 cpu_state.flags |= Z_FLAG;
-                ret = desc & 0xff00;
+                ret = desc32 & 0xffff00;
             }
+            cpu_state.flags_op = FLAGS_UNKNOWN;
+            return ret;
         }
-        cpu_state.flags_op = FLAGS_UNKNOWN;
     }
-    return ret;
+    flags_rebuild();
+    cpu_state.flags &= ~Z_FLAG;
+    cpu_state.flags_op = FLAGS_UNKNOWN;
+    return 0;
 }
 
 static JIT_WRAPPER uint32_t
 jit_lar32(uint32_t sel_val)
 {
     uint16_t sel = (uint16_t) sel_val;
-    uint32_t ret = 0;
     if (codegen_profile_active) {
-        uint64_t t0 = host_rdtsc();
-        flags_rebuild();
-        cpu_state.flags &= ~Z_FLAG;
-        if ((cr0 & 1) && (sel & 0xfffc)) {
-            int valid = (sel & ~7) < ((sel & 4) ? ldt.limit : gdt.limit);
-            uint32_t desc32 = 0;
-            if (valid) {
-                cpl_override = 1;
-                desc32 = readmeml(0, ((sel & 4) ? ldt.base : gdt.base) + (sel & ~7) + 4);
-                cpl_override = 0;
-                if (cpu_state.abrt) {
-                    codegen_profile_record_helper_tsc(host_rdtsc() - t0);
-                    return 0;
-                }
-            }
-            uint16_t desc = (uint16_t) desc32;
+        uint64_t t0  = host_rdtsc();
+        uint32_t ret = jit_lar32_body(sel);
+        codegen_profile_record_helper_tsc(host_rdtsc() - t0);
+        return ret;
+    }
+    return jit_lar32_body(sel);
+}
+
+static inline uint32_t
+jit_lsl16_body(uint16_t sel)
+{
+    uint32_t ret = 0;
+    if ((cr0 & 1) && !(cpu_state.eflags & VM_FLAG) && (sel & 0xfffc)) {
+        int valid = (uint32_t) ((sel & ~7) | 7) <= ((sel & 4) ? ldt.limit : gdt.limit);
+        if (valid) {
+            uint32_t addr = ((sel & 4) ? ldt.base : gdt.base) + (sel & ~7);
+            cpl_override  = 1;
+            uint16_t desc = readmemw(0, addr + 4);
+            cpl_override  = 0;
+            if (cpu_state.abrt)
+                return 0;
+            if ((desc & 0x1400) == 0x400)
+                valid = 0; /* Interrupt or trap or call gate */
             if ((desc & 0x1f00) == 0x000)
-                valid = 0;
-            if ((desc & 0x1f00) == 0x800)
                 valid = 0;
             if ((desc & 0x1f00) == 0xa00)
                 valid = 0;
-            if ((desc & 0x1f00) == 0xd00)
-                valid = 0;
-            if ((desc & 0x1c00) < 0x1c00) /* Exclude conforming code segments */
-            {
-                int dpl = (desc >> 13) & 3;
-                if (dpl < CPL || dpl < (sel & 3))
+            if ((desc & 0x1c00) != 0x1c00) {
+                int rpl = (desc >> 13) & 3;
+                if (rpl < CPL || rpl < (sel & 3))
                     valid = 0;
             }
             if (valid) {
-                cpu_state.flags |= Z_FLAG;
-                ret = desc32 & 0xffff00;
-            }
-        }
-        cpu_state.flags_op = FLAGS_UNKNOWN;
-        codegen_profile_record_helper_tsc(host_rdtsc() - t0);
-    } else {
-        flags_rebuild();
-        cpu_state.flags &= ~Z_FLAG;
-        if ((cr0 & 1) && (sel & 0xfffc)) {
-            int valid = (sel & ~7) < ((sel & 4) ? ldt.limit : gdt.limit);
-            uint32_t desc32 = 0;
-            if (valid) {
                 cpl_override = 1;
-                desc32 = readmeml(0, ((sel & 4) ? ldt.base : gdt.base) + (sel & ~7) + 4);
+                ret          = readmemw(0, addr);
                 cpl_override = 0;
                 if (cpu_state.abrt)
                     return 0;
             }
-            uint16_t desc = (uint16_t) desc32;
-            if ((desc & 0x1f00) == 0x000)
-                valid = 0;
-            if ((desc & 0x1f00) == 0x800)
-                valid = 0;
-            if ((desc & 0x1f00) == 0xa00)
-                valid = 0;
-            if ((desc & 0x1f00) == 0xd00)
-                valid = 0;
-            if ((desc & 0x1c00) < 0x1c00) /* Exclude conforming code segments */
-            {
-                int dpl = (desc >> 13) & 3;
-                if (dpl < CPL || dpl < (sel & 3))
-                    valid = 0;
-            }
-            if (valid) {
+            flags_rebuild();
+            cpu_state.flags &= ~Z_FLAG;
+            if (valid)
                 cpu_state.flags |= Z_FLAG;
-                ret = desc32 & 0xffff00;
-            }
+            cpu_state.flags_op = FLAGS_UNKNOWN;
+            return ret;
         }
-        cpu_state.flags_op = FLAGS_UNKNOWN;
     }
-    return ret;
+    flags_rebuild();
+    cpu_state.flags &= ~Z_FLAG;
+    cpu_state.flags_op = FLAGS_UNKNOWN;
+    return 0;
 }
 
 static JIT_WRAPPER uint32_t
 jit_lsl16(uint32_t sel_val)
 {
     uint16_t sel = (uint16_t) sel_val;
-    uint32_t ret = 0;
     if (codegen_profile_active) {
-        uint64_t t0 = host_rdtsc();
-        flags_rebuild();
-        cpu_state.flags &= ~Z_FLAG;
-        if ((cr0 & 1) && (sel & 0xfffc)) {
-            int valid = (sel & ~7) < ((sel & 4) ? ldt.limit : gdt.limit);
-            uint16_t desc = 0;
-            if (valid) {
-                cpl_override = 1;
-                desc = readmemw(0, ((sel & 4) ? ldt.base : gdt.base) + (sel & ~7) + 4);
-                cpl_override = 0;
-                if (cpu_state.abrt) {
-                    codegen_profile_record_helper_tsc(host_rdtsc() - t0);
-                    return 0;
-                }
-            }
-            if ((desc & 0x1400) == 0x400)
-                valid = 0; /* Interrupt or trap or call gate */
-            if ((desc & 0x1f00) == 0x000)
-                valid = 0;
-            if ((desc & 0x1f00) == 0xa00)
-                valid = 0;
-            if ((desc & 0x1c00) != 0x1c00) /* Exclude conforming code segments */
-            {
-                int rpl = (desc >> 13) & 3;
-                if (rpl < CPL || rpl < (sel & 3))
-                    valid = 0;
-            }
-            if (valid) {
-                cpu_state.flags |= Z_FLAG;
-                cpl_override = 1;
-                ret = readmemw(0, ((sel & 4) ? ldt.base : gdt.base) + (sel & ~7));
-                cpl_override = 0;
-                if (cpu_state.abrt) {
-                    codegen_profile_record_helper_tsc(host_rdtsc() - t0);
-                    return 0;
-                }
-            }
-        }
-        cpu_state.flags_op = FLAGS_UNKNOWN;
+        uint64_t t0  = host_rdtsc();
+        uint32_t ret = jit_lsl16_body(sel);
         codegen_profile_record_helper_tsc(host_rdtsc() - t0);
-    } else {
-        flags_rebuild();
-        cpu_state.flags &= ~Z_FLAG;
-        if ((cr0 & 1) && (sel & 0xfffc)) {
-            int valid = (sel & ~7) < ((sel & 4) ? ldt.limit : gdt.limit);
-            uint16_t desc = 0;
-            if (valid) {
-                cpl_override = 1;
-                desc = readmemw(0, ((sel & 4) ? ldt.base : gdt.base) + (sel & ~7) + 4);
-                cpl_override = 0;
-                if (cpu_state.abrt)
-                    return 0;
-            }
+        return ret;
+    }
+    return jit_lsl16_body(sel);
+}
+
+static inline uint32_t
+jit_lsl32_body(uint16_t sel)
+{
+    uint32_t ret = 0;
+    if ((cr0 & 1) && !(cpu_state.eflags & VM_FLAG) && (sel & 0xfffc)) {
+        int valid = (uint32_t) ((sel & ~7) | 7) <= ((sel & 4) ? ldt.limit : gdt.limit);
+        if (valid) {
+            uint32_t addr = ((sel & 4) ? ldt.base : gdt.base) + (sel & ~7);
+            cpl_override  = 1;
+            uint16_t desc = readmemw(0, addr + 4);
+            cpl_override  = 0;
+            if (cpu_state.abrt)
+                return 0;
             if ((desc & 0x1400) == 0x400)
                 valid = 0; /* Interrupt or trap or call gate */
             if ((desc & 0x1f00) == 0x000)
                 valid = 0;
             if ((desc & 0x1f00) == 0xa00)
                 valid = 0;
-            if ((desc & 0x1c00) != 0x1c00) /* Exclude conforming code segments */
-            {
+            if ((desc & 0x1c00) != 0x1c00) {
                 int rpl = (desc >> 13) & 3;
                 if (rpl < CPL || rpl < (sel & 3))
                     valid = 0;
             }
             if (valid) {
-                cpu_state.flags |= Z_FLAG;
-                cpl_override = 1;
-                ret = readmemw(0, ((sel & 4) ? ldt.base : gdt.base) + (sel & ~7));
-                cpl_override = 0;
+                cpl_override   = 1;
+                uint32_t limit = readmemw(0, addr);
+                uint8_t  byte6 = readmemb(0, addr + 6);
+                cpl_override   = 0;
                 if (cpu_state.abrt)
                     return 0;
+                limit |= ((uint32_t) (byte6 & 0xF)) << 16;
+                if (byte6 & 0x80) {
+                    limit <<= 12;
+                    limit |= 0xFFF;
+                }
+                ret = limit;
             }
+            flags_rebuild();
+            cpu_state.flags &= ~Z_FLAG;
+            if (valid)
+                cpu_state.flags |= Z_FLAG;
+            cpu_state.flags_op = FLAGS_UNKNOWN;
+            return ret;
         }
-        cpu_state.flags_op = FLAGS_UNKNOWN;
     }
-    return ret;
+    flags_rebuild();
+    cpu_state.flags &= ~Z_FLAG;
+    cpu_state.flags_op = FLAGS_UNKNOWN;
+    return 0;
 }
 
 static JIT_WRAPPER uint32_t
 jit_lsl32(uint32_t sel_val)
 {
     uint16_t sel = (uint16_t) sel_val;
-    uint32_t ret = 0;
     if (codegen_profile_active) {
-        uint64_t t0 = host_rdtsc();
-        flags_rebuild();
-        cpu_state.flags &= ~Z_FLAG;
-        if ((cr0 & 1) && (sel & 0xfffc)) {
-            int valid = (sel & ~7) < ((sel & 4) ? ldt.limit : gdt.limit);
-            uint16_t desc = 0;
-            if (valid) {
-                cpl_override = 1;
-                desc = readmemw(0, ((sel & 4) ? ldt.base : gdt.base) + (sel & ~7) + 4);
-                cpl_override = 0;
-                if (cpu_state.abrt) {
-                    codegen_profile_record_helper_tsc(host_rdtsc() - t0);
-                    return 0;
-                }
-            }
-            if ((desc & 0x1400) == 0x400)
-                valid = 0; /* Interrupt or trap or call gate */
-            if ((desc & 0x1f00) == 0x000)
-                valid = 0;
-            if ((desc & 0x1f00) == 0xa00)
-                valid = 0;
-            if ((desc & 0x1c00) != 0x1c00) /* Exclude conforming code segments */
-            {
-                int rpl = (desc >> 13) & 3;
-                if (rpl < CPL || rpl < (sel & 3))
-                    valid = 0;
-            }
-            if (valid) {
-                cpu_state.flags |= Z_FLAG;
-                cpl_override = 1;
-                uint32_t addr = ((sel & 4) ? ldt.base : gdt.base) + (sel & ~7);
-                uint32_t limit = readmemw(0, addr);
-                uint8_t byte6 = readmemb(0, addr + 6);
-                cpl_override = 0;
-                if (cpu_state.abrt) {
-                    codegen_profile_record_helper_tsc(host_rdtsc() - t0);
-                    return 0;
-                }
-                limit |= ((uint32_t) (byte6 & 0xF)) << 16;
-                if (byte6 & 0x80) {
-                    limit <<= 12;
-                    limit |= 0xFFF;
-                }
-                ret = limit;
-            }
-        }
-        cpu_state.flags_op = FLAGS_UNKNOWN;
+        uint64_t t0  = host_rdtsc();
+        uint32_t ret = jit_lsl32_body(sel);
         codegen_profile_record_helper_tsc(host_rdtsc() - t0);
-    } else {
-        flags_rebuild();
-        cpu_state.flags &= ~Z_FLAG;
-        if ((cr0 & 1) && (sel & 0xfffc)) {
-            int valid = (sel & ~7) < ((sel & 4) ? ldt.limit : gdt.limit);
-            uint16_t desc = 0;
-            if (valid) {
-                cpl_override = 1;
-                desc = readmemw(0, ((sel & 4) ? ldt.base : gdt.base) + (sel & ~7) + 4);
-                cpl_override = 0;
-                if (cpu_state.abrt)
-                    return 0;
-            }
-            if ((desc & 0x1400) == 0x400)
-                valid = 0; /* Interrupt or trap or call gate */
-            if ((desc & 0x1f00) == 0x000)
-                valid = 0;
-            if ((desc & 0x1f00) == 0xa00)
-                valid = 0;
-            if ((desc & 0x1c00) != 0x1c00) /* Exclude conforming code segments */
-            {
-                int rpl = (desc >> 13) & 3;
-                if (rpl < CPL || rpl < (sel & 3))
-                    valid = 0;
-            }
-            if (valid) {
-                cpu_state.flags |= Z_FLAG;
-                cpl_override = 1;
-                uint32_t addr = ((sel & 4) ? ldt.base : gdt.base) + (sel & ~7);
-                uint32_t limit = readmemw(0, addr);
-                uint8_t byte6 = readmemb(0, addr + 6);
-                cpl_override = 0;
-                if (cpu_state.abrt)
-                    return 0;
-                limit |= ((uint32_t) (byte6 & 0xF)) << 16;
-                if (byte6 & 0x80) {
-                    limit <<= 12;
-                    limit |= 0xFFF;
-                }
-                ret = limit;
-            }
-        }
-        cpu_state.flags_op = FLAGS_UNKNOWN;
+        return ret;
     }
-    return ret;
+    return jit_lsl32_body(sel);
 }
 
 static JIT_WRAPPER void

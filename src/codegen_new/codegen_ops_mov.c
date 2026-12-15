@@ -292,6 +292,9 @@ ropMOV_b_imm(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), uint32_t
     x86seg *target_seg;
     uint8_t imm;
 
+    if (fetchdat & 0x38)
+        return 0;
+
     codegen_mark_code_present(block, cs + op_pc, 1);
     if ((fetchdat & 0xc0) == 0xc0) {
         int dest_reg = fetchdat & 7;
@@ -315,6 +318,9 @@ ropMOV_w_imm(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), uint32_t
     x86seg  *target_seg;
     uint16_t imm;
 
+    if (fetchdat & 0x38)
+        return 0;
+
     codegen_mark_code_present(block, cs + op_pc, 1);
     if ((fetchdat & 0xc0) == 0xc0) {
         int dest_reg = fetchdat & 7;
@@ -337,6 +343,9 @@ ropMOV_l_imm(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), uint32_t
 {
     x86seg  *target_seg;
     uint32_t imm;
+
+    if (fetchdat & 0x38)
+        return 0;
 
     codegen_mark_code_present(block, cs + op_pc, 1);
     if ((fetchdat & 0xc0) == 0xc0) {

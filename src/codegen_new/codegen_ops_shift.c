@@ -1391,58 +1391,30 @@ ropSHLD_16_cl(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), uint32_
 
     if ((fetchdat & 0xc0) == 0xc0) {
         int dest_reg = fetchdat & 7;
-        int jump_le16;
-        int jump_done;
 
         uop_MOVZX(ir, IREG_flags_op1, IREG_16(dest_reg));
         uop_SHL_IMM(ir, IREG_temp1, IREG_flags_op1, 16);
         uop_MOVZX(ir, IREG_temp0, IREG_16(src_reg));
         uop_OR(ir, IREG_temp1, IREG_temp1, IREG_temp0);
-
-        jump_le16 = uop_CMP_IMM_JLE_DEST(ir, IREG_temp2, 16);
-
+        /* Algebraically matches SHLD_w for all (CL & 31) in 1..31 without an intra-block branch:
+           for count <= 16, ((orig<<16)|src) << count >> 16 == ((orig<<16)|src) >> (16 - count). */
         uop_SHL(ir, IREG_temp0, IREG_temp1, IREG_temp2);
         uop_SHR_IMM(ir, IREG_temp0, IREG_temp0, 16);
-        jump_done = uop_JMP_DEST(ir);
-
-        uop_NOP_BARRIER(ir);
-        uop_set_jump_dest(ir, jump_le16);
-        uop_MOV_IMM(ir, IREG_temp3, 16);
-        uop_SUB(ir, IREG_temp3, IREG_temp3, IREG_temp2);
-        uop_SHR(ir, IREG_temp0, IREG_temp1, IREG_temp3);
-
-        uop_NOP_BARRIER(ir);
-        uop_set_jump_dest(ir, jump_done);
 
         uop_MOV(ir, IREG_16(dest_reg), IREG_temp0_W);
         uop_MOV(ir, IREG_flags_op2, IREG_temp2);
         uop_MOV_IMM(ir, IREG_flags_op, FLAGS_SHL16);
         uop_MOVZX(ir, IREG_flags_res, IREG_16(dest_reg));
     } else {
-        int jump_le16;
-        int jump_done;
-
-        uop_MOVZX(ir, IREG_flags_op1, IREG_temp0_W);
-        uop_SHL_IMM(ir, IREG_temp1, IREG_flags_op1, 16);
+        uop_MOVZX(ir, IREG_temp4, IREG_temp0_W);
+        uop_SHL_IMM(ir, IREG_temp1, IREG_temp4, 16);
         uop_MOVZX(ir, IREG_temp0, IREG_16(src_reg));
         uop_OR(ir, IREG_temp1, IREG_temp1, IREG_temp0);
-
-        jump_le16 = uop_CMP_IMM_JLE_DEST(ir, IREG_temp2, 16);
-
         uop_SHL(ir, IREG_temp0, IREG_temp1, IREG_temp2);
         uop_SHR_IMM(ir, IREG_temp0, IREG_temp0, 16);
-        jump_done = uop_JMP_DEST(ir);
-
-        uop_NOP_BARRIER(ir);
-        uop_set_jump_dest(ir, jump_le16);
-        uop_MOV_IMM(ir, IREG_temp3, 16);
-        uop_SUB(ir, IREG_temp3, IREG_temp3, IREG_temp2);
-        uop_SHR(ir, IREG_temp0, IREG_temp1, IREG_temp3);
-
-        uop_NOP_BARRIER(ir);
-        uop_set_jump_dest(ir, jump_done);
 
         uop_MEM_STORE_REG(ir, ireg_seg_base(target_seg), IREG_eaaddr, IREG_temp0_W);
+        uop_MOV(ir, IREG_flags_op1, IREG_temp4);
         uop_MOV(ir, IREG_flags_op2, IREG_temp2);
         uop_MOV_IMM(ir, IREG_flags_op, FLAGS_SHL16);
         uop_MOVZX(ir, IREG_flags_res, IREG_temp0_W);
@@ -1487,13 +1459,14 @@ ropSHLD_32_cl(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), uint32_
         uop_MOV_IMM(ir, IREG_flags_op, FLAGS_SHL32);
         uop_MOV(ir, IREG_flags_res, IREG_32(dest_reg));
     } else {
-        uop_MOV(ir, IREG_flags_op1, IREG_temp0);
+        uop_MOV(ir, IREG_temp4, IREG_temp0);
         uop_MOV_IMM(ir, IREG_temp3, 32);
         uop_SUB(ir, IREG_temp3, IREG_temp3, IREG_temp2);
         uop_SHL(ir, IREG_temp1, IREG_temp0, IREG_temp2);
         uop_SHR(ir, IREG_temp0, IREG_32(src_reg), IREG_temp3);
         uop_OR(ir, IREG_temp1, IREG_temp1, IREG_temp0);
         uop_MEM_STORE_REG(ir, ireg_seg_base(target_seg), IREG_eaaddr, IREG_temp1);
+        uop_MOV(ir, IREG_flags_op1, IREG_temp4);
         uop_MOV(ir, IREG_flags_res, IREG_temp1);
         uop_MOV(ir, IREG_flags_op2, IREG_temp2);
         uop_MOV_IMM(ir, IREG_flags_op, FLAGS_SHL32);
@@ -1539,13 +1512,14 @@ ropSHRD_16_cl(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), uint32_
         uop_MOV_IMM(ir, IREG_flags_op, FLAGS_SHRD16);
         uop_MOVZX(ir, IREG_flags_res, IREG_16(dest_reg));
     } else {
-        uop_MOVZX(ir, IREG_flags_op1, IREG_temp0_W);
+        uop_MOVZX(ir, IREG_temp4, IREG_temp0_W);
         uop_MOVZX(ir, IREG_temp1, IREG_16(src_reg));
         uop_SHL_IMM(ir, IREG_temp1, IREG_temp1, 16);
-        uop_OR(ir, IREG_temp1, IREG_flags_op1, IREG_temp1);
+        uop_OR(ir, IREG_temp1, IREG_temp4, IREG_temp1);
         uop_SHR(ir, IREG_temp0, IREG_temp1, IREG_temp2);
 
         uop_MEM_STORE_REG(ir, ireg_seg_base(target_seg), IREG_eaaddr, IREG_temp0_W);
+        uop_MOV(ir, IREG_flags_op1, IREG_temp4);
         uop_MOV(ir, IREG_flags_op2, IREG_temp2);
         uop_MOV_IMM(ir, IREG_flags_op, FLAGS_SHRD16);
         uop_MOVZX(ir, IREG_flags_res, IREG_temp0_W);
@@ -1590,13 +1564,14 @@ ropSHRD_32_cl(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), uint32_
         uop_MOV_IMM(ir, IREG_flags_op, FLAGS_SHRD32);
         uop_MOV(ir, IREG_flags_res, IREG_32(dest_reg));
     } else {
-        uop_MOV(ir, IREG_flags_op1, IREG_temp0);
+        uop_MOV(ir, IREG_temp4, IREG_temp0);
         uop_MOV_IMM(ir, IREG_temp3, 32);
         uop_SUB(ir, IREG_temp3, IREG_temp3, IREG_temp2);
         uop_SHR(ir, IREG_temp1, IREG_temp0, IREG_temp2);
         uop_SHL(ir, IREG_temp0, IREG_32(src_reg), IREG_temp3);
         uop_OR(ir, IREG_temp1, IREG_temp1, IREG_temp0);
         uop_MEM_STORE_REG(ir, ireg_seg_base(target_seg), IREG_eaaddr, IREG_temp1);
+        uop_MOV(ir, IREG_flags_op1, IREG_temp4);
         uop_MOV(ir, IREG_flags_res, IREG_temp1);
         uop_MOV(ir, IREG_flags_op2, IREG_temp2);
         uop_MOV_IMM(ir, IREG_flags_op, FLAGS_SHRD32);

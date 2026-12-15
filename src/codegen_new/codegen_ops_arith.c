@@ -2328,8 +2328,12 @@ ropDEC_r32(UNUSED(codeblock_t *block), ir_data_t *ir, UNUSED(uint8_t opcode), UN
 uint32_t
 ropINCDEC(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), uint32_t fetchdat, uint32_t op_32, uint32_t op_pc)
 {
+    if ((fetchdat & 0x38) > 0x08)
+        return 0;
+
     codegen_mark_code_present(block, cs + op_pc, 1);
     rebuild_c(ir);
+    codegen_flags_changed = 1;
 
     if ((fetchdat & 0xc0) == 0xc0) {
         uop_MOVZX(ir, IREG_flags_op1, IREG_8(fetchdat & 7));

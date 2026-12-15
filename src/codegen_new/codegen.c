@@ -448,7 +448,7 @@ codegen_generate_call(uint8_t opcode, OpFn op, uint32_t fetchdat, uint32_t new_p
                 last_prefix = 0x0f;
 #endif
                 op_table        = x86_dynarec_opcodes_0f;
-                recomp_op_table = fpu_softfloat ? recomp_opcodes_0f_no_mmx : recomp_opcodes_0f;
+                recomp_op_table = (fpu_softfloat || !cpu_has_feature(CPU_FEATURE_MMX)) ? recomp_opcodes_0f_no_mmx : recomp_opcodes_0f;
                 over            = 1;
                 is_fpu          = 0;
                 break;
@@ -708,11 +708,14 @@ generate_call:
         }
 
         opcode_3dnow = fastreadb(cs + opcode_pc);
-        if (!fpu_softfloat && recomp_opcodes_3DNOW[opcode_3dnow]) {
+        if (!fpu_softfloat && cpu_has_feature(CPU_FEATURE_3DNOW) && recomp_opcodes_3DNOW[opcode_3dnow] &&
+            (cpu_has_feature(CPU_FEATURE_3DNOWE) ||
+             (opcode_3dnow != 0x0c && opcode_3dnow != 0x1c && opcode_3dnow != 0x8a &&
+              opcode_3dnow != 0x8e && opcode_3dnow != 0xbb))) {
             next_pc = opcode_pc + 1;
 
             op_table           = x86_dynarec_opcodes_3DNOW;
-            recomp_op_table    = fpu_softfloat ? NULL : recomp_opcodes_3DNOW;
+            recomp_op_table    = recomp_opcodes_3DNOW;
             opcode             = opcode_3dnow;
             recomp_opcode_mask = 0xff;
             opcode_mask        = 0xff;
@@ -733,15 +736,15 @@ generate_call:
         int start_wr_pos = ir->wr_pos;
 #endif
         uint32_t new_pc = recomp_op_table[(opcode | op_32) & recomp_opcode_mask](block, ir, opcode, fetchdat, op_32, op_pc);
-        if (cpu_dyn_accurate_fpu_env && is_fpu) {
-            uop_MOV_IMM(ir, IREG_fpu_op, x87_op);
-            uop_MOV_IMM(ir, IREG_fpu_CS, cpu_state.temp_CS);
-            uop_MOV_IMM(ir, IREG_fpu_cs, cpu_state.temp_cs);
-            uop_MOV_IMM(ir, IREG_fpu_pc, cpu_state.temp_pc);
-            if ((x87_op & 0xff) < 0xc0)
-                uop_CALL_FUNC(ir, fpu_postamble);
-        }
         if (new_pc || block->exit_type != BLOCK_EXIT_NONE) {
+            if (cpu_dyn_accurate_fpu_env && is_fpu) {
+                uop_MOV_IMM(ir, IREG_fpu_op, x87_op);
+                uop_MOV_IMM(ir, IREG_fpu_CS, cpu_state.temp_CS);
+                uop_MOV_IMM(ir, IREG_fpu_cs, cpu_state.temp_cs);
+                uop_MOV_IMM(ir, IREG_fpu_pc, cpu_state.temp_pc);
+                if ((x87_op & 0xff) < 0xc0)
+                    uop_CALL_FUNC(ir, fpu_postamble);
+            }
             if (new_pc && new_pc != -1)
                 uop_MOV_IMM(ir, IREG_pc, new_pc);
 

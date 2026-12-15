@@ -136,6 +136,9 @@ ropPUSH_imm_32_8(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), UNUS
 uint32_t
 ropPOP_W(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), uint32_t fetchdat, uint32_t op_32, uint32_t op_pc)
 {
+    if (fetchdat & 0x38)
+        return 0;
+
     uop_MOV_IMM(ir, IREG_oldpc, cpu_state.oldpc);
 
     codegen_mark_code_present(block, cs + op_pc, 1);
@@ -168,6 +171,9 @@ ropPOP_W(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), uint32_t fet
 uint32_t
 ropPOP_L(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), uint32_t fetchdat, uint32_t op_32, uint32_t op_pc)
 {
+    if (fetchdat & 0x38)
+        return 0;
+
     uop_MOV_IMM(ir, IREG_oldpc, cpu_state.oldpc);
 
     codegen_mark_code_present(block, cs + op_pc, 1);
@@ -365,7 +371,10 @@ ropLEAVE_16(UNUSED(codeblock_t *block), ir_data_t *ir, UNUSED(uint8_t opcode), U
         uop_MOVZX(ir, IREG_eaaddr, IREG_BP);
         uop_MEM_LOAD_REG(ir, IREG_temp0_W, IREG_SS_base, IREG_eaaddr);
     }
-    uop_ADD_IMM(ir, IREG_SP, IREG_BP, 2);
+    if (stack32)
+        uop_ADD_IMM(ir, IREG_ESP, IREG_EBP, 2);
+    else
+        uop_ADD_IMM(ir, IREG_SP, IREG_BP, 2);
     uop_MOV(ir, IREG_BP, IREG_temp0_W);
 
     return op_pc;
@@ -381,7 +390,10 @@ ropLEAVE_32(UNUSED(codeblock_t *block), ir_data_t *ir, UNUSED(uint8_t opcode), U
         uop_MOVZX(ir, IREG_eaaddr, IREG_BP);
         uop_MEM_LOAD_REG(ir, IREG_temp0, IREG_SS_base, IREG_eaaddr);
     }
-    uop_ADD_IMM(ir, IREG_ESP, IREG_EBP, 4);
+    if (stack32)
+        uop_ADD_IMM(ir, IREG_ESP, IREG_EBP, 4);
+    else
+        uop_ADD_IMM(ir, IREG_SP, IREG_BP, 4);
     uop_MOV(ir, IREG_EBP, IREG_temp0);
 
     return op_pc;
@@ -433,13 +445,16 @@ ropPOPA_16(UNUSED(codeblock_t *block), ir_data_t *ir, UNUSED(uint8_t opcode), UN
 
     uop_MOV_IMM(ir, IREG_oldpc, cpu_state.oldpc);
     sp_reg = LOAD_SP(ir);
-    uop_MEM_LOAD_REG(ir, IREG_DI, IREG_SS_base, sp_reg);
+    /* Load top (+14) and bottom (+0) into temps first so any #PF/#SS leaves all GPRs untouched */
+    uop_MEM_LOAD_REG_OFFSET(ir, IREG_temp0_W, IREG_SS_base, sp_reg, 14);
+    uop_MEM_LOAD_REG(ir, IREG_temp1_W, IREG_SS_base, sp_reg);
     uop_MEM_LOAD_REG_OFFSET(ir, IREG_SI, IREG_SS_base, sp_reg, 2);
     uop_MEM_LOAD_REG_OFFSET(ir, IREG_BP, IREG_SS_base, sp_reg, 4);
     uop_MEM_LOAD_REG_OFFSET(ir, IREG_BX, IREG_SS_base, sp_reg, 8);
     uop_MEM_LOAD_REG_OFFSET(ir, IREG_DX, IREG_SS_base, sp_reg, 10);
     uop_MEM_LOAD_REG_OFFSET(ir, IREG_CX, IREG_SS_base, sp_reg, 12);
-    uop_MEM_LOAD_REG_OFFSET(ir, IREG_AX, IREG_SS_base, sp_reg, 14);
+    uop_MOV(ir, IREG_DI, IREG_temp1_W);
+    uop_MOV(ir, IREG_AX, IREG_temp0_W);
     ADD_SP(ir, 16);
 
     return op_pc;
@@ -451,13 +466,16 @@ ropPOPA_32(UNUSED(codeblock_t *block), ir_data_t *ir, UNUSED(uint8_t opcode), UN
 
     uop_MOV_IMM(ir, IREG_oldpc, cpu_state.oldpc);
     sp_reg = LOAD_SP(ir);
-    uop_MEM_LOAD_REG(ir, IREG_EDI, IREG_SS_base, sp_reg);
+    /* Load top (+28) and bottom (+0) into temps first so any #PF/#SS leaves all GPRs untouched */
+    uop_MEM_LOAD_REG_OFFSET(ir, IREG_temp0, IREG_SS_base, sp_reg, 28);
+    uop_MEM_LOAD_REG(ir, IREG_temp1, IREG_SS_base, sp_reg);
     uop_MEM_LOAD_REG_OFFSET(ir, IREG_ESI, IREG_SS_base, sp_reg, 4);
     uop_MEM_LOAD_REG_OFFSET(ir, IREG_EBP, IREG_SS_base, sp_reg, 8);
     uop_MEM_LOAD_REG_OFFSET(ir, IREG_EBX, IREG_SS_base, sp_reg, 16);
     uop_MEM_LOAD_REG_OFFSET(ir, IREG_EDX, IREG_SS_base, sp_reg, 20);
     uop_MEM_LOAD_REG_OFFSET(ir, IREG_ECX, IREG_SS_base, sp_reg, 24);
-    uop_MEM_LOAD_REG_OFFSET(ir, IREG_EAX, IREG_SS_base, sp_reg, 28);
+    uop_MOV(ir, IREG_EDI, IREG_temp1);
+    uop_MOV(ir, IREG_EAX, IREG_temp0);
     ADD_SP(ir, 32);
 
     return op_pc;
@@ -468,7 +486,7 @@ ropPUSHF(UNUSED(codeblock_t *block), ir_data_t *ir, UNUSED(uint8_t opcode), UNUS
 {
     int sp_reg;
 
-    if ((cpu_state.eflags & VM_FLAG) && (IOPL < 3))
+    if (cpu_state.eflags & VM_FLAG)
         return 0;
 
     uop_MOV_IMM(ir, IREG_oldpc, cpu_state.oldpc);
@@ -486,7 +504,7 @@ ropPUSHFD(UNUSED(codeblock_t *block), ir_data_t *ir, UNUSED(uint8_t opcode), UNU
 {
     int sp_reg;
 
-    if ((cpu_state.eflags & VM_FLAG) && (IOPL < 3))
+    if (cpu_state.eflags & VM_FLAG)
         return 0;
 
     uop_MOV_IMM(ir, IREG_oldpc, cpu_state.oldpc);
@@ -511,7 +529,7 @@ ropPUSHFD(UNUSED(codeblock_t *block), ir_data_t *ir, UNUSED(uint8_t opcode), UNU
 uint32_t
 ropPOPF(UNUSED(codeblock_t *block), ir_data_t *ir, UNUSED(uint8_t opcode), UNUSED(uint32_t fetchdat), UNUSED(uint32_t op_32), uint32_t op_pc)
 {
-    if ((cpu_state.eflags & VM_FLAG) && (IOPL < 3))
+    if (cpu_state.eflags & VM_FLAG)
         return 0;
 
     uop_MOV_IMM(ir, IREG_oldpc, cpu_state.oldpc);
@@ -528,6 +546,7 @@ ropPOPF(UNUSED(codeblock_t *block), ir_data_t *ir, UNUSED(uint8_t opcode), UNUSE
     uop_LOAD_FUNC_ARG_REG(ir, 0, IREG_temp0_W);
     uop_CALL_FUNC(ir, jit_popf);
     codegen_flags_changed = 0;
+    CPU_BLOCK_END();
 
     return op_pc;
 }
@@ -535,7 +554,7 @@ ropPOPF(UNUSED(codeblock_t *block), ir_data_t *ir, UNUSED(uint8_t opcode), UNUSE
 uint32_t
 ropPOPFD(UNUSED(codeblock_t *block), ir_data_t *ir, UNUSED(uint8_t opcode), UNUSED(uint32_t fetchdat), UNUSED(uint32_t op_32), uint32_t op_pc)
 {
-    if ((cpu_state.eflags & VM_FLAG) && (IOPL < 3))
+    if (cpu_state.eflags & VM_FLAG)
         return 0;
 
     uop_MOV_IMM(ir, IREG_oldpc, cpu_state.oldpc);
@@ -552,6 +571,7 @@ ropPOPFD(UNUSED(codeblock_t *block), ir_data_t *ir, UNUSED(uint8_t opcode), UNUS
     uop_LOAD_FUNC_ARG_REG(ir, 0, IREG_temp0);
     uop_CALL_FUNC(ir, jit_popfd);
     codegen_flags_changed = 0;
+    CPU_BLOCK_END();
 
     return op_pc;
 }

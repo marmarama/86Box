@@ -532,8 +532,8 @@ ropFF_16(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), uint32_t fet
             return -1;
 
         case 0x28: /*JMP far*/
-            uop_MOVZX(ir, IREG_pc, src_reg);
             uop_MEM_LOAD_REG_OFFSET(ir, IREG_temp1_W, ireg_seg_base(target_seg), IREG_eaaddr, 2);
+            uop_MOVZX(ir, IREG_pc, src_reg);
             uop_LOAD_FUNC_ARG_REG(ir, 0, IREG_temp1_W);
             uop_LOAD_FUNC_ARG_IMM(ir, 1, op_pc + 1);
             uop_CALL_FUNC(ir, loadcsjmp);
@@ -653,8 +653,8 @@ ropFF_32(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), uint32_t fet
             return -1;
 
         case 0x28: /*JMP far*/
-            uop_MOV(ir, IREG_pc, src_reg);
             uop_MEM_LOAD_REG_OFFSET(ir, IREG_temp1_W, ireg_seg_base(target_seg), IREG_eaaddr, 4);
+            uop_MOV(ir, IREG_pc, src_reg);
             uop_LOAD_FUNC_ARG_REG(ir, 0, IREG_temp1_W);
             uop_LOAD_FUNC_ARG_IMM(ir, 1, op_pc + 1);
             uop_CALL_FUNC(ir, loadcsjmp);
@@ -881,6 +881,8 @@ ropSETALC(UNUSED(codeblock_t *block), ir_data_t *ir, UNUSED(uint8_t opcode), UNU
 uint32_t
 ropPREFETCH(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), uint32_t fetchdat, uint32_t op_32, uint32_t op_pc)
 {
+    if (!cpu_has_feature(CPU_FEATURE_3DNOW))
+        return 0;
     if ((fetchdat & 0xc0) == 0xc0)
         return 0;
 
@@ -892,6 +894,9 @@ ropPREFETCH(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), uint32_t 
 uint32_t
 ropFEMMS(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), UNUSED(uint32_t fetchdat), UNUSED(uint32_t op_32), uint32_t op_pc)
 {
+    if (!cpu_has_feature(CPU_FEATURE_3DNOW))
+        return 0;
+
     uop_MOV_IMM(ir, IREG_oldpc, cpu_state.oldpc);
     uop_CALL_FUNC_RESULT(ir, IREG_temp0, codegen_femms);
     uop_CMP_IMM_JZ(ir, IREG_temp0, 1, codegen_exit_rout);
@@ -904,6 +909,9 @@ ropFEMMS(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), UNUSED(uint3
 uint32_t
 ropEMMS(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), UNUSED(uint32_t fetchdat), UNUSED(uint32_t op_32), uint32_t op_pc)
 {
+    if (!cpu_has_feature(CPU_FEATURE_MMX))
+        return 0;
+
     uop_MOV_IMM(ir, IREG_oldpc, cpu_state.oldpc);
     uop_CALL_FUNC_RESULT(ir, IREG_temp0, codegen_femms);
     uop_CMP_IMM_JZ(ir, IREG_temp0, 1, codegen_exit_rout);
@@ -1073,15 +1081,13 @@ ropBT_common(codeblock_t *block, ir_data_t *ir, uint8_t opcode, uint32_t fetchda
         codegen_mark_code_present(block, cs + op_pc + 1, 1);
     }
 
-    uop_CALL_FUNC(ir, jit_flags_rebuild);
-
+    int bit_reg_w = IREG_temp3_W;
     if (is_imm) {
         int bit_idx = imm & (is_op32 ? 31 : 15);
         if (is_op32) {
             uop_SHR_IMM(ir, IREG_temp2, val_reg, bit_idx);
             uop_AND_IMM(ir, IREG_temp2_W, IREG_temp2_W, 1);
-            uop_AND_IMM(ir, IREG_flags, IREG_flags, ~C_FLAG);
-            uop_OR(ir, IREG_flags, IREG_flags, IREG_temp2_W);
+            bit_reg_w = IREG_temp2_W;
 
             if (bt_op == BT_OP_BTS)
                 uop_OR_IMM(ir, val_reg, val_reg, (1u << bit_idx));
@@ -1092,8 +1098,7 @@ ropBT_common(codeblock_t *block, ir_data_t *ir, uint8_t opcode, uint32_t fetchda
         } else {
             uop_SHR_IMM(ir, IREG_temp2_W, val_reg, bit_idx);
             uop_AND_IMM(ir, IREG_temp2_W, IREG_temp2_W, 1);
-            uop_AND_IMM(ir, IREG_flags, IREG_flags, ~C_FLAG);
-            uop_OR(ir, IREG_flags, IREG_flags, IREG_temp2_W);
+            bit_reg_w = IREG_temp2_W;
 
             if (bt_op == BT_OP_BTS)
                 uop_OR_IMM(ir, val_reg, val_reg, (1u << bit_idx));
@@ -1108,8 +1113,6 @@ ropBT_common(codeblock_t *block, ir_data_t *ir, uint8_t opcode, uint32_t fetchda
             uop_AND_IMM(ir, IREG_temp2, IREG_32(bit_reg_idx), 31);
             uop_SHR(ir, IREG_temp3, val_reg, IREG_temp2);
             uop_AND_IMM(ir, IREG_temp3_W, IREG_temp3_W, 1);
-            uop_AND_IMM(ir, IREG_flags, IREG_flags, ~C_FLAG);
-            uop_OR(ir, IREG_flags, IREG_flags, IREG_temp3_W);
 
             if (bt_op != BT_OP_BT) {
                 uop_MOV_IMM(ir, IREG_temp1, 1);
@@ -1126,8 +1129,6 @@ ropBT_common(codeblock_t *block, ir_data_t *ir, uint8_t opcode, uint32_t fetchda
             uop_AND_IMM(ir, IREG_temp2_W, IREG_16(bit_reg_idx), 15);
             uop_SHR(ir, IREG_temp3_W, val_reg, IREG_temp2_W);
             uop_AND_IMM(ir, IREG_temp3_W, IREG_temp3_W, 1);
-            uop_AND_IMM(ir, IREG_flags, IREG_flags, ~C_FLAG);
-            uop_OR(ir, IREG_flags, IREG_flags, IREG_temp3_W);
 
             if (bt_op != BT_OP_BT) {
                 uop_MOV_IMM(ir, IREG_temp1_W, 1);
@@ -1146,6 +1147,11 @@ ropBT_common(codeblock_t *block, ir_data_t *ir, uint8_t opcode, uint32_t fetchda
     if (is_mem && bt_op != BT_OP_BT) {
         uop_MEM_STORE_REG(ir, ireg_seg_base(target_seg), IREG_eaaddr, val_reg);
     }
+
+    /* Rebuild flags only after memory load & store succeed so #PF never leaves mutated CF */
+    uop_CALL_FUNC(ir, jit_flags_rebuild);
+    uop_AND_IMM(ir, IREG_flags, IREG_flags, ~C_FLAG);
+    uop_OR(ir, IREG_flags, IREG_flags, bit_reg_w);
 
     uop_MOV_IMM(ir, IREG_flags_op, FLAGS_UNKNOWN);
     codegen_flags_changed = 1;
@@ -1385,50 +1391,51 @@ ropCMPXCHG_common(codeblock_t *block, ir_data_t *ir, uint8_t opcode, uint32_t fe
 
         if (size == 0) {
             uop_MEM_LOAD_REG(ir, IREG_temp0_B, ireg_seg_base(target_seg), IREG_eaaddr);
-            uop_MOVZX(ir, IREG_flags_op1, IREG_AL);
-            uop_MOVZX(ir, IREG_flags_op2, IREG_temp0_B);
-            uop_SUB(ir, IREG_temp1_B, IREG_AL, IREG_temp0_B);
-            uop_MOVZX(ir, IREG_flags_res, IREG_temp1_B);
+            uop_MOVZX(ir, IREG_temp0, IREG_temp0_B);
+            uop_MOVZX(ir, IREG_temp3, IREG_AL);
+            uop_SUB(ir, IREG_temp1, IREG_temp3, IREG_temp0);
+            uop_AND_IMM(ir, IREG_temp1, IREG_temp1, 0xff);
+            uop_MOVZX(ir, IREG_temp2, IREG_8(src_reg));
+            uop_CMOV(ir, IREG_temp2, IREG_temp2, IREG_temp0, IREG_temp1);
+            uop_MEM_STORE_REG(ir, ireg_seg_base(target_seg), IREG_eaaddr, IREG_temp2_B);
+
+            uop_MOV(ir, IREG_flags_op1, IREG_temp3);
+            uop_MOV(ir, IREG_flags_op2, IREG_temp0);
+            uop_MOV(ir, IREG_flags_res, IREG_temp1);
             uop_MOV_IMM(ir, IREG_flags_op, FLAGS_SUB8);
+            uop_CMOV(ir, IREG_temp3, IREG_temp3, IREG_temp0, IREG_temp1);
+            uop_MOV(ir, IREG_AL, IREG_temp3_B);
         } else if (size == 1) {
             uop_MEM_LOAD_REG(ir, IREG_temp0_W, ireg_seg_base(target_seg), IREG_eaaddr);
-            uop_MOVZX(ir, IREG_flags_op1, IREG_AX);
-            uop_MOVZX(ir, IREG_flags_op2, IREG_temp0_W);
-            uop_SUB(ir, IREG_temp1_W, IREG_AX, IREG_temp0_W);
-            uop_MOVZX(ir, IREG_flags_res, IREG_temp1_W);
+            uop_MOVZX(ir, IREG_temp0, IREG_temp0_W);
+            uop_MOVZX(ir, IREG_temp3, IREG_AX);
+            uop_SUB(ir, IREG_temp1, IREG_temp3, IREG_temp0);
+            uop_AND_IMM(ir, IREG_temp1, IREG_temp1, 0xffff);
+            uop_MOVZX(ir, IREG_temp2, IREG_16(src_reg));
+            uop_CMOV(ir, IREG_temp2, IREG_temp2, IREG_temp0, IREG_temp1);
+            uop_MEM_STORE_REG(ir, ireg_seg_base(target_seg), IREG_eaaddr, IREG_temp2_W);
+
+            uop_MOV(ir, IREG_flags_op1, IREG_temp3);
+            uop_MOV(ir, IREG_flags_op2, IREG_temp0);
+            uop_MOV(ir, IREG_flags_res, IREG_temp1);
             uop_MOV_IMM(ir, IREG_flags_op, FLAGS_SUB16);
+            uop_CMOV(ir, IREG_temp3, IREG_temp3, IREG_temp0, IREG_temp1);
+            uop_MOV(ir, IREG_AX, IREG_temp3_W);
         } else {
             uop_MEM_LOAD_REG(ir, IREG_temp0, ireg_seg_base(target_seg), IREG_eaaddr);
-            uop_MOV(ir, IREG_flags_op1, IREG_EAX);
+            uop_MOV(ir, IREG_temp3, IREG_EAX);
+            uop_SUB(ir, IREG_temp1, IREG_temp3, IREG_temp0);
+            uop_MOV(ir, IREG_temp2, IREG_32(src_reg));
+            uop_CMOV(ir, IREG_temp2, IREG_temp2, IREG_temp0, IREG_temp1);
+            uop_MEM_STORE_REG(ir, ireg_seg_base(target_seg), IREG_eaaddr, IREG_temp2);
+
+            uop_MOV(ir, IREG_flags_op1, IREG_temp3);
             uop_MOV(ir, IREG_flags_op2, IREG_temp0);
-            uop_SUB(ir, IREG_flags_res, IREG_EAX, IREG_temp0);
+            uop_MOV(ir, IREG_flags_res, IREG_temp1);
             uop_MOV_IMM(ir, IREG_flags_op, FLAGS_SUB32);
+            uop_CMOV(ir, IREG_EAX, IREG_temp3, IREG_temp0, IREG_temp1);
         }
         codegen_flags_changed = 1;
-
-        int jump_neq = uop_CMP_IMM_JNZ_DEST(ir, IREG_flags_res, 0);
-
-        if (size == 0)
-            uop_MEM_STORE_REG(ir, ireg_seg_base(target_seg), IREG_eaaddr, IREG_8(src_reg));
-        else if (size == 1)
-            uop_MEM_STORE_REG(ir, ireg_seg_base(target_seg), IREG_eaaddr, IREG_16(src_reg));
-        else
-            uop_MEM_STORE_REG(ir, ireg_seg_base(target_seg), IREG_eaaddr, IREG_32(src_reg));
-
-        uop_NOP_BARRIER(ir);
-        int jump_end = uop_JMP_DEST(ir);
-
-        uop_NOP_BARRIER(ir);
-        uop_set_jump_dest(ir, jump_neq);
-        if (size == 0)
-            uop_MOV(ir, IREG_AL, IREG_temp0_B);
-        else if (size == 1)
-            uop_MOV(ir, IREG_AX, IREG_temp0_W);
-        else
-            uop_MOV(ir, IREG_EAX, IREG_temp0);
-
-        uop_NOP_BARRIER(ir);
-        uop_set_jump_dest(ir, jump_end);
     }
 
     return op_pc + 1;
@@ -1558,9 +1565,12 @@ rop0F00(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), uint32_t fetc
     int sub_op = (fetchdat >> 3) & 7;
     if (sub_op != 4 && sub_op != 5)
         return 0; /* Fall back to interpreter for SLDT, STR, LLDT, LTR */
+    if (!(msw & 1) || (cpu_state.eflags & VM_FLAG))
+        return 0; /* Protected mode only: fall back to interpreter for #UD */
 
     int src_reg;
     codegen_mark_code_present(block, cs + op_pc, 1);
+    uop_MOV_IMM(ir, IREG_oldpc, cpu_state.oldpc);
 
     if ((fetchdat & 0xc0) == 0xc0) {
         src_reg = IREG_16(fetchdat & 7);
@@ -1574,7 +1584,9 @@ rop0F00(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), uint32_t fetc
 
     codegen_accumulate_flush(ir);
     uop_LOAD_FUNC_ARG_REG(ir, 0, src_reg);
-    uop_CALL_FUNC(ir, (sub_op == 5) ? jit_verw : jit_verr);
+    uop_CALL_FUNC_RESULT(ir, IREG_temp0, (sub_op == 5) ? jit_verw : jit_verr);
+    uop_CMP_IMM_JZ(ir, IREG_temp0, 1, codegen_exit_rout);
+    codegen_last_flags_op = FLAGS_INVALID;
     codegen_flags_changed = 0;
 
     return op_pc + 1;
@@ -1599,6 +1611,7 @@ rop0F01(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), uint32_t fetc
             uop_MOV(ir, IREG_16(fetchdat & 7), IREG_temp0_W);
         }
     } else {
+        uop_MOV_IMM(ir, IREG_oldpc, cpu_state.oldpc);
         x86seg *target_seg = codegen_generate_ea(ir, op_ea_seg, fetchdat, op_ssegs, &op_pc, op_32, 0);
         codegen_check_seg_write(block, ir, target_seg);
         CHECK_SEG_LIMITS(block, ir, target_seg, IREG_eaaddr, 1);
@@ -1723,6 +1736,7 @@ ropLAR_LSL_common(codeblock_t *block, ir_data_t *ir, uint32_t fetchdat, uint32_t
     int dest_reg = (fetchdat >> 3) & 7;
     int src_reg;
     codegen_mark_code_present(block, cs + op_pc, 1);
+    uop_MOV_IMM(ir, IREG_oldpc, cpu_state.oldpc);
 
     if ((fetchdat & 0xc0) == 0xc0) {
         src_reg = IREG_16(fetchdat & 7);
@@ -1735,13 +1749,20 @@ ropLAR_LSL_common(codeblock_t *block, ir_data_t *ir, uint32_t fetchdat, uint32_t
     }
 
     codegen_accumulate_flush(ir);
-    uop_MOV_IMM(ir, IREG_oldpc, cpu_state.oldpc);
     uop_MOV_IMM(ir, IREG_pc, op_pc + 1);
 
     uop_LOAD_FUNC_ARG_REG(ir, 0, src_reg);
     void *helper = is_lsl ? (is_32 ? (void *) jit_lsl32 : (void *) jit_lsl16)
                           : (is_32 ? (void *) jit_lar32 : (void *) jit_lar16);
     uop_CALL_FUNC_RESULT(ir, IREG_temp0, helper);
+
+    uop_MOV_REG_PTR(ir, IREG_temp1, &cpu_state.abrt);
+    {
+        int ok = uop_CMP_IMM_JZ_DEST(ir, IREG_temp1, 0);
+        uop_JMP(ir, codegen_exit_rout);
+        uop_NOP_BARRIER(ir);
+        uop_set_jump_dest(ir, ok);
+    }
 
     /* Test ZF: if descriptor is valid, ZF == 1 and destination register is updated */
     uop_MOVZX(ir, IREG_temp1, IREG_flags);
