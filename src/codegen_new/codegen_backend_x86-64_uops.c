@@ -566,8 +566,8 @@ codegen_CMP_JB(codeblock_t *block, uop_t *uop)
     else
         fatal("CMP_JB %02x\n", uop->src_reg_a_real);
 #    endif
-    jump_p  = host_x86_JB_long(block);
-    *jump_p = (uintptr_t) uop->p - ((uintptr_t) jump_p + 4);
+    jump_p = host_x86_JB_long(block);
+    patch_disp32(jump_p, uop->p);
 
     return 0;
 }
@@ -587,8 +587,8 @@ codegen_CMP_JNBE(codeblock_t *block, uop_t *uop)
     else
         fatal("CMP_JNBE %02x\n", uop->src_reg_a_real);
 #    endif
-    jump_p  = host_x86_JNBE_long(block);
-    *jump_p = (uintptr_t) uop->p - ((uintptr_t) jump_p + 4);
+    jump_p = host_x86_JNBE_long(block);
+    patch_disp32(jump_p, uop->p);
 
     return 0;
 }
@@ -721,7 +721,7 @@ codegen_FABS(codeblock_t *block, uop_t *uop)
     }
 #    ifdef RECOMPILER_DEBUG
     else
-        fatal("codegen_FABS %02x %02x %02x\n", uop->dest_reg_a_real, uop->src_reg_a_real);
+        fatal("codegen_FABS %02x %02x\n", uop->dest_reg_a_real, uop->src_reg_a_real);
 #    endif
     return 0;
 }
@@ -743,7 +743,7 @@ codegen_FCHS(codeblock_t *block, uop_t *uop)
     }
 #    ifdef RECOMPILER_DEBUG
     else
-        fatal("codegen_FCHS %02x %02x %02x\n", uop->dest_reg_a_real, uop->src_reg_a_real);
+        fatal("codegen_FCHS %02x %02x\n", uop->dest_reg_a_real, uop->src_reg_a_real);
 #    endif
     return 0;
 }
@@ -760,7 +760,7 @@ codegen_FSQRT(codeblock_t *block, uop_t *uop)
     }
 #    ifdef RECOMPILER_DEBUG
     else
-        fatal("codegen_FSQRT %02x %02x %02x\n", uop->dest_reg_a_real, uop->src_reg_a_real);
+        fatal("codegen_FSQRT %02x %02x\n", uop->dest_reg_a_real, uop->src_reg_a_real);
 #    endif
     return 0;
 }
@@ -966,7 +966,7 @@ codegen_FP_ENTER(codeblock_t *block, uop_t *uop)
 #    endif
     host_x86_CALL(block, x86_int);
     host_x86_JMP(block, codegen_exit_rout);
-    *branch_offset = (uint32_t) ((uintptr_t) &block_write_data[block_pos] - (uintptr_t) branch_offset) - 4;
+    patch_disp32(branch_offset, &block_write_data[block_pos]);
 
     return 0;
 }
@@ -986,7 +986,7 @@ codegen_MMX_ENTER(codeblock_t *block, uop_t *uop)
 #    endif
     host_x86_CALL(block, x86_int);
     host_x86_JMP(block, codegen_exit_rout);
-    *branch_offset = (uint32_t) ((uintptr_t) &block_write_data[block_pos] - (uintptr_t) branch_offset) - 4;
+    patch_disp32(branch_offset, &block_write_data[block_pos]);
     host_x86_MOV32_ABS_IMM(block, &cpu_state.tag[0], 0x01010101);
     host_x86_MOV32_ABS_IMM(block, &cpu_state.tag[4], 0x01010101);
     host_x86_MOV32_ABS_IMM(block, &cpu_state.TOP, 0);
@@ -1171,18 +1171,36 @@ codegen_LOAD_FUNC_ARG1(codeblock_t *block, uop_t *uop)
     return 0;
 }
 static int
-codegen_LOAD_FUNC_ARG2(UNUSED(codeblock_t *block), UNUSED(uop_t *uop))
+codegen_LOAD_FUNC_ARG2(codeblock_t *block, uop_t *uop)
 {
+    int src_reg = HOST_REG_GET(uop->src_reg_a_real);
+
 #    ifdef RECOMPILER_DEBUG
-    fatal("codegen_LOAD_FUNC_ARG2 %02x\n", uop->src_reg_a_real);
+    int src_size = IREG_GET_SIZE(uop->src_reg_a_real);
+    if (!REG_IS_L(src_size))
+        fatal("LOAD_FUNC_ARG2 %02x\n", uop->src_reg_a_real);
+#    endif
+#    if _WIN64
+    host_x86_MOV32_REG_REG(block, REG_R8, src_reg);
+#    else
+    host_x86_MOV32_REG_REG(block, REG_EDX, src_reg);
 #    endif
     return 0;
 }
 static int
-codegen_LOAD_FUNC_ARG3(UNUSED(codeblock_t *block), UNUSED(uop_t *uop))
+codegen_LOAD_FUNC_ARG3(codeblock_t *block, uop_t *uop)
 {
+    int src_reg = HOST_REG_GET(uop->src_reg_a_real);
+
 #    ifdef RECOMPILER_DEBUG
-    fatal("codegen_LOAD_FUNC_ARG3 %02x\n", uop->src_reg_a_real);
+    int src_size = IREG_GET_SIZE(uop->src_reg_a_real);
+    if (!REG_IS_L(src_size))
+        fatal("LOAD_FUNC_ARG3 %02x\n", uop->src_reg_a_real);
+#    endif
+#    if _WIN64
+    host_x86_MOV32_REG_REG(block, REG_R9, src_reg);
+#    else
+    host_x86_MOV32_REG_REG(block, REG_ECX, src_reg);
 #    endif
     return 0;
 }
@@ -2102,7 +2120,7 @@ codegen_MOV_INT_DOUBLE_64(codeblock_t *block, uop_t *uop)
         emit_cvtsd_to_int(block, 1, REG_RCX, src_reg);
         host_x86_MOVQ_XREG_REG(block, dest_reg, REG_RCX);
 
-        *branch_offset = (uint32_t) ((uintptr_t) &block_write_data[block_pos] - (uintptr_t) branch_offset) - 4;
+        patch_disp32(branch_offset, &block_write_data[block_pos]);
     }
 #    ifdef RECOMPILER_DEBUG
     else
@@ -2455,7 +2473,7 @@ codegen_PF2ID(codeblock_t *block, uop_t *uop)
     }
 #    ifdef RECOMPILER_DEBUG
     else
-        fatal("PF2ID %02x %02x\n", uop->dest_reg_a_real);
+        fatal("PF2ID %02x %02x\n", uop->dest_reg_a_real, uop->src_reg_a_real);
 #    endif
     return 0;
 }
@@ -2596,7 +2614,7 @@ codegen_PFRCP(codeblock_t *block, uop_t *uop)
     }
 #    ifdef RECOMPILER_DEBUG
     else
-        fatal("PFRCP %02x %02x\n", uop->dest_reg_a_real);
+        fatal("PFRCP %02x %02x\n", uop->dest_reg_a_real, uop->src_reg_a_real);
 #    endif
     return 0;
 }
@@ -2618,7 +2636,7 @@ codegen_PFRSQRT(codeblock_t *block, uop_t *uop)
     }
 #    ifdef RECOMPILER_DEBUG
     else
-        fatal("PFRSQRT %02x %02x\n", uop->dest_reg_a_real);
+        fatal("PFRSQRT %02x %02x\n", uop->dest_reg_a_real, uop->src_reg_a_real);
 #    endif
     return 0;
 }
@@ -2658,7 +2676,7 @@ codegen_PI2FD(codeblock_t *block, uop_t *uop)
     }
 #    ifdef RECOMPILER_DEBUG
     else
-        fatal("PI2FD %02x %02x\n", uop->dest_reg_a_real);
+        fatal("PI2FD %02x %02x\n", uop->dest_reg_a_real, uop->src_reg_a_real);
 #    endif
     return 0;
 }
@@ -3407,21 +3425,19 @@ codegen_SHR_IMM(codeblock_t *block, uop_t *uop)
 static int
 codegen_STORE_PTR_IMM(codeblock_t *block, uop_t *uop)
 {
-#    ifdef RECOMPILER_DEBUG
-    if (((uintptr_t) uop->p) >> 32)
-        fatal("STORE_PTR_IMM 64-bit addr\n");
-#    endif
     host_x86_MOV32_ABS_IMM(block, uop->p, uop->imm_data);
     return 0;
 }
 static int
 codegen_STORE_PTR_IMM_8(codeblock_t *block, uop_t *uop)
 {
-#    ifdef RECOMPILER_DEBUG
-    if (((uintptr_t) uop->p) >> 32)
-        fatal("STORE_PTR_IMM_8 64-bit addr\n");
-#    endif
     host_x86_MOV8_ABS_IMM(block, uop->p, uop->imm_data);
+    return 0;
+}
+static int
+codegen_STORE_PTR_IMM_16(codeblock_t *block, uop_t *uop)
+{
+    host_x86_MOV16_ABS_IMM(block, uop->p, (uint16_t) uop->imm_data);
     return 0;
 }
 
@@ -3760,6 +3776,9 @@ const uOpFn uop_handlers[UOP_MAX] = {
     [UOP_STORE_P_IMM_8 &
         UOP_MASK]
     = codegen_STORE_PTR_IMM_8,
+    [UOP_STORE_P_IMM_16 &
+        UOP_MASK]
+    = codegen_STORE_PTR_IMM_16,
 
     [UOP_MEM_LOAD_ABS &
         UOP_MASK]
@@ -4448,7 +4467,7 @@ codegen_direct_write_double_stack(codeblock_t *block, int stack_offset, int host
 void
 codegen_set_jump_dest(UNUSED(codeblock_t *block), void *p)
 {
-    *(uint32_t *) p = (uintptr_t) &block_write_data[block_pos] - ((uintptr_t) p + 4);
+    patch_disp32((uint32_t *) p, &block_write_data[block_pos]);
 }
 
 void

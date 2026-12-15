@@ -10,6 +10,7 @@
 #    include "codegen_allocator.h"
 #    include "codegen_backend.h"
 #    include "codegen_backend_x86-64_defs.h"
+#    include "codegen_backend_x86-64_ops.h"
 #    include "codegen_backend_x86-64_ops_sse.h"
 #    include "codegen_backend_x86-64_ops_helpers.h"
 
@@ -43,9 +44,11 @@ emit_sse_pfx_w_2op(codeblock_t *block, uint8_t prefix, uint8_t opcode, int dst_r
 static inline void
 emit_sse_pfx_2op_imm(codeblock_t *block, uint8_t prefix, uint8_t opcode, int dst_reg, int src_reg, uint8_t imm)
 {
-    emit_sse_pfx_2op(block, prefix, opcode, dst_reg, src_reg);
-    codegen_alloc_bytes(block, 1);
-    codegen_addbyte(block, imm);
+    codegen_alloc_bytes(block, 6);
+    codegen_addbyte(block, prefix);
+    if ((dst_reg & 8) || (src_reg & 8))
+        codegen_addbyte(block, rex_byte(0, dst_reg, 0, src_reg));
+    codegen_addbyte4(block, 0x0f, opcode, 0xc0 | (src_reg & 7) | ((dst_reg & 7) << 3), imm);
 }
 
 static inline void
@@ -76,40 +79,38 @@ emit_sse_base_index(codeblock_t *block, uint8_t prefix, uint8_t opcode, int reg,
 }
 
 static inline void
-emit_sse_abs_xreg(codeblock_t *block, uint8_t prefix, uint8_t opcode, void *p, int xreg, const char *name)
+emit_sse_abs_xreg(codeblock_t *block, uint8_t prefix, uint8_t opcode, void *p, int xreg, UNUSED(const char *name))
 {
-    int offset = (uintptr_t) p - (((uintptr_t) &cpu_state) + 128);
-    int has_rex = (xreg & 8) != 0;
+    int64_t offset  = (int64_t) ((uintptr_t) p - (((uintptr_t) &cpu_state) + 128));
+    int     has_rex = (xreg & 8) != 0;
 
     if (offset >= -128 && offset <= 127) {
         codegen_alloc_bytes(block, 6);
         codegen_addbyte(block, prefix);
         if (has_rex)
             codegen_addbyte(block, rex_byte(0, xreg, 0, 0));
-        codegen_addbyte4(block, 0x0f, opcode, 0x45 | ((xreg & 7) << 3), offset);
-    } else if ((uintptr_t) p >= (uintptr_t) &cpu_state && (uintptr_t) p < (uintptr_t) &cpu_state + sizeof(cpu_state_t)) {
+        codegen_addbyte4(block, 0x0f, opcode, 0x45 | ((xreg & 7) << 3), (uint8_t) offset);
+    } else if (offset >= INT32_MIN && offset <= INT32_MAX) {
         codegen_alloc_bytes(block, 9);
         codegen_addbyte(block, prefix);
         if (has_rex)
             codegen_addbyte(block, rex_byte(0, xreg, 0, 0));
         codegen_addbyte3(block, 0x0f, opcode, 0x85 | ((xreg & 7) << 3));
-        codegen_addlong(block, offset);
+        codegen_addlong(block, (uint32_t) offset);
     } else {
-        if ((uintptr_t) p >> 32)
-            fatal("%s - out of range %p\n", name, p);
-        codegen_alloc_bytes(block, 10);
+        host_x86_MOV64_REG_IMM(block, REG_RSI, (uint64_t) (uintptr_t) p);
+        codegen_alloc_bytes(block, 5);
         codegen_addbyte(block, prefix);
         if (has_rex)
             codegen_addbyte(block, rex_byte(0, xreg, 0, 0));
-        codegen_addbyte4(block, 0x0f, opcode, 0x04 | ((xreg & 7) << 3), 0x25);
-        codegen_addlong(block, (uint32_t) (uintptr_t) p);
+        codegen_addbyte3(block, 0x0f, opcode, 0x06 | ((xreg & 7) << 3)); /*[RSI]*/
     }
 }
 
 static inline void
 emit_sse_base_offset(codeblock_t *block, uint8_t prefix, uint8_t opcode, int xreg, int base_reg, int offset, const char *name)
 {
-    if (offset >= -128 && offset < 127) {
+    if (offset >= -128 && offset <= 127) {
         int has_rex = (xreg & 8) || (base_reg & 8);
         if ((base_reg & 7) == 4) {
             codegen_alloc_bytes(block, 7);
@@ -166,9 +167,10 @@ host_x86_ADDSD_XREG_XREG(codeblock_t *block, int dst_reg, int src_reg)
 void
 host_x86_CMPPS_XREG_XREG(codeblock_t *block, int dst_reg, int src_reg, int type)
 {
-    emit_sse_2op(block, 0xc2, dst_reg, src_reg); /*CMPPS dst_reg, src_reg, type*/
-    codegen_alloc_bytes(block, 1);
-    codegen_addbyte(block, type);
+    codegen_alloc_bytes(block, 5);
+    if ((dst_reg & 8) || (src_reg & 8))
+        codegen_addbyte(block, rex_byte(0, dst_reg, 0, src_reg));
+    codegen_addbyte4(block, 0x0f, 0xc2, 0xc0 | (src_reg & 7) | ((dst_reg & 7) << 3), (uint8_t) type); /*CMPPS dst_reg, src_reg, type*/
 }
 
 void
@@ -255,17 +257,19 @@ host_x86_DIVSS_XREG_XREG(codeblock_t *block, int dst_reg, int src_reg)
 void
 host_x86_LDMXCSR(codeblock_t *block, void *p)
 {
-    int offset = (uintptr_t) p - (((uintptr_t) &cpu_state) + 128);
+    int64_t offset = (int64_t) ((uintptr_t) p - (((uintptr_t) &cpu_state) + 128));
 
-    if (offset >= -128 && offset < 127) {
+    if (offset >= -128 && offset <= 127) {
         codegen_alloc_bytes(block, 4);
-        codegen_addbyte4(block, 0x0f, 0xae, 0x50 | REG_EBP, offset); /*LDMXCSR offset[EBP]*/
-    } else if (offset < (1ULL << 32)) {
+        codegen_addbyte4(block, 0x0f, 0xae, 0x50 | REG_EBP, (uint8_t) offset); /*LDMXCSR offset[RBP]*/
+    } else if (offset >= INT32_MIN && offset <= INT32_MAX) {
         codegen_alloc_bytes(block, 7);
-        codegen_addbyte3(block, 0x0f, 0xae, 0x90 | REG_EBP); /*LDMXCSR offset[EBP]*/
-        codegen_addlong(block, offset);
+        codegen_addbyte3(block, 0x0f, 0xae, 0x90 | REG_EBP); /*LDMXCSR offset[RBP]*/
+        codegen_addlong(block, (uint32_t) offset);
     } else {
-        fatal("host_x86_LDMXCSR - out of range %p\n", p);
+        host_x86_MOV64_REG_IMM(block, REG_RSI, (uint64_t) (uintptr_t) p);
+        codegen_alloc_bytes(block, 3);
+        codegen_addbyte3(block, 0x0f, 0xae, 0x16); /*LDMXCSR [RSI]*/
     }
 }
 
