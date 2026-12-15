@@ -207,8 +207,11 @@ struct
 void
 codegen_reg_mark_as_required(void)
 {
-    /* Mark the last version of all permanent registers (including EAX..EBX) as required so they are flushed at block exit. */
-    for (uint8_t reg = IREG_EAX; reg < IREG_temp0; reg++) {
+    /* Mark the last version of all permanent registers (including EAX..EBX and trailing permanent regs) as required so they are flushed at block exit. */
+    for (uint8_t reg = IREG_EAX; reg < IREG_COUNT; reg++) {
+        if (ireg_data[reg].is_volatile != REG_PERMANENT)
+            continue;
+
         int last_version = reg_last_version[reg];
 
         if ((reg == IREG_oldpc || reg == IREG_eaaddr || reg == IREG_eaa16 ||
@@ -235,6 +238,9 @@ codegen_check_regs(void)
 {
     int i = 0;
     for (i = 0; i < IREG_COUNT; i++) {
+        if (ireg_is_volatile(i) != (ireg_data[i].is_volatile == REG_VOLATILE))
+            fatal("Register %d volatility mismatch between ireg_is_volatile() and ireg_data[]!\n", i);
+
         if (ireg_data[i].is_volatile == REG_VOLATILE)
             continue;
 
@@ -846,8 +852,12 @@ void
 codegen_reg_rename(codeblock_t *block, ir_reg_t src, ir_reg_t dst)
 {
 #ifdef CODEGEN_BACKEND_PINS_CYCLES
-    if (IREG_GET_REG(src.reg) == IREG_cycles || IREG_GET_REG(dst.reg) == IREG_cycles)
+    if (IREG_GET_REG(src.reg) == IREG_cycles || IREG_GET_REG(dst.reg) == IREG_cycles) {
+#    ifndef RELEASE_BUILD
+        fatal("codegen_reg_rename: cannot rename pinned IREG_cycles\n");
+#    endif
         return;
+    }
 #endif
     host_reg_set_t *reg_set = get_reg_set(src);
     int             c;
@@ -1114,9 +1124,16 @@ codegen_reg_process_dead_list(ir_data_t *ir)
         reg_version_t *regv    = &reg_version[version][reg];
         uop_t         *uop     = &ir->uops[regv->parent_uop];
 
+        reg_dead_list = regv->next;
+        regv->next    = 0;
+        regv->flags  &= ~REG_FLAGS_ON_DEAD_LIST;
+
+        if ((regv->flags & REG_FLAGS_DEAD) || ((uop->type & UOP_MASK) == UOP_INVALID))
+            continue;
+
         /*Barrier uOPs and required registers should be preserved*/
         if (!(uop->type & (UOP_TYPE_BARRIER | UOP_TYPE_ORDER_BARRIER)) && !(regv->flags & REG_FLAGS_REQUIRED)) {
-            uop->type = UOP_INVALID;
+            uop->type = (uop->type & UOP_TYPE_JUMP_DEST) | UOP_INVALID;
             codegen_stats.uops_reg_dead_killed++;
             /*Adjust refcounts on source registers. If these drop to
               zero then those registers can be considered for removal*/
@@ -1140,7 +1157,5 @@ codegen_reg_process_dead_list(ir_data_t *ir)
             }
             regv->flags |= REG_FLAGS_DEAD;
         }
-
-        reg_dead_list = regv->next;
     }
 }

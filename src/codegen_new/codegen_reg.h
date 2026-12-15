@@ -347,9 +347,11 @@ extern uint64_t dirty_ir_regs[2];
 
 /*This version of the register must be calculated, regardless of whether it is
   apparently required or not. Do not optimise out.*/
-#define REG_FLAGS_REQUIRED (1 << 0)
+#define REG_FLAGS_REQUIRED     (1 << 0)
 /*This register and the parent uOP have been optimised out.*/
-#define REG_FLAGS_DEAD (1 << 1)
+#define REG_FLAGS_DEAD         (1 << 1)
+/*This register version is currently queued on reg_dead_list.*/
+#define REG_FLAGS_ON_DEAD_LIST (1 << 2)
 
 typedef struct {
     /*Refcount of pending reads on this register version*/
@@ -382,6 +384,9 @@ extern uint32_t reg_dead_list;
 static inline void
 add_to_dead_list(reg_version_t *regv, int reg, int version)
 {
+    if (regv->flags & (REG_FLAGS_DEAD | REG_FLAGS_ON_DEAD_LIST))
+        return;
+    regv->flags  |= REG_FLAGS_ON_DEAD_LIST;
     regv->next    = reg_dead_list;
     reg_dead_list = ((uint32_t)version & 0xffff) | ((uint32_t)reg << 16);
 }
@@ -438,6 +443,13 @@ reg_is_dword_native(int reg)
     return reg_is_integer(r);
 }
 
+static inline int
+ireg_is_volatile(int reg)
+{
+    int r = IREG_GET_REG(reg);
+    return (r >= IREG_temp0 && r <= IREG_temp1d);
+}
+
 static inline ir_reg_t
 codegen_reg_write(int reg, int uop_nr)
 {
@@ -447,7 +459,7 @@ codegen_reg_write(int reg, int uop_nr)
 
     if (dirty_ir_regs[(IREG_GET_REG(reg) >> 6) & 3] & (1ull << ((uint64_t)IREG_GET_REG(reg) & 0x3full))) {
         dirty_ir_regs[(IREG_GET_REG(reg) >> 6) & 3] &= ~(1ull << ((uint64_t)IREG_GET_REG(reg) & 0x3full));
-        if (IREG_GET_REG(reg) < IREG_temp0 && last_version > 0) {
+        if (!ireg_is_volatile(reg) && last_version > 0) {
             reg_version[last_version][IREG_GET_REG(reg)].flags |= REG_FLAGS_REQUIRED;
         }
     }

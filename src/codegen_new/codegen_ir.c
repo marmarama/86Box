@@ -66,9 +66,7 @@ duplicate_uop(ir_data_t *ir, uop_t *uop, int offset)
     new_uop->pc             = uop->pc;
     new_uop->guest_insn_idx = uop->guest_insn_idx;
     new_uop->guest_pc_off   = uop->guest_pc_off;
-#if defined __ARM_EABI__ || defined _ARM_ || defined _M_ARM || defined __aarch64__ || defined _M_ARM64 || defined __loongarch_lp64
     new_uop->is_a16   = uop->is_a16;
-#endif
 
     if (uop->jump_dest_uop != -1) {
         new_uop->jump_dest_uop = uop->jump_dest_uop + offset;
@@ -108,7 +106,7 @@ invalidate_dead_uop(uop_t *uop)
     uop->src_reg_b = invalid_ir_reg;
     uop->src_reg_c = invalid_ir_reg;
     uop->dest_reg_a = invalid_ir_reg;
-    uop->type = UOP_INVALID;
+    uop->type = (uop->type & UOP_TYPE_JUMP_DEST) | UOP_INVALID;
     codegen_stats.uops_dse_killed++;
 }
 
@@ -1254,7 +1252,14 @@ codegen_ir_compile(ir_data_t *ir, codeblock_t *block)
                 dump_host_ends[c] = codegen_dump_get_pos(block_pos);
         } else
 #endif
-            if ((uop->type & UOP_MASK) == (UOP_MOV & UOP_MASK) && reg_version[uop->src_reg_a.version][IREG_GET_REG(uop->src_reg_a.reg)].refcount <= 1 && reg_is_integer(uop->src_reg_a) == reg_is_integer(uop->dest_reg_a)) {
+            if ((uop->type & UOP_MASK) == (UOP_MOV & UOP_MASK) &&
+                reg_version[uop->src_reg_a.version][IREG_GET_REG(uop->src_reg_a.reg)].refcount <= 1 &&
+                reg_is_integer(uop->src_reg_a) == reg_is_integer(uop->dest_reg_a)
+#ifdef CODEGEN_BACKEND_PINS_CYCLES
+                && IREG_GET_REG(uop->src_reg_a.reg) != IREG_cycles &&
+                IREG_GET_REG(uop->dest_reg_a.reg) != IREG_cycles
+#endif
+                ) {
             /*Special case for UOP_MOV - if source register won't be used again then
               just rename it to dest register instead of moving*/
             codegen_reg_alloc_register(invalid_ir_reg, uop->src_reg_a, invalid_ir_reg, invalid_ir_reg);
