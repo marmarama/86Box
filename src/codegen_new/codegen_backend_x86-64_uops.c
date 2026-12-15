@@ -1567,7 +1567,7 @@ codegen_mem_emit_tlb_lookup_and_check(codeblock_t *block, int is_load, int mem_k
         host_x86_OR64_REG_REG(block, REG_RDI, cross_reg);
     }
 
-    host_x86_CMP64_REG_IMM(block, REG_RDI, (uint32_t) -1);
+    host_x86_CMP64_REG_IMM(block, REG_RDI, (uint64_t) -1);
     return host_x86_JZ_long(block);
 }
 
