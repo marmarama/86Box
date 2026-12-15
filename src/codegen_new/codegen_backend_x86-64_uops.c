@@ -107,6 +107,18 @@ codegen_ADD_LSHIFT(codeblock_t *block, uop_t *uop)
 }
 
 static int
+codegen_LEA_SIB(codeblock_t *block, uop_t *uop)
+{
+    int dest_reg  = HOST_REG_GET(uop->dest_reg_a_real);
+    int base_reg  = ir_reg_is_invalid(uop->src_reg_a) ? -1 : HOST_REG_GET(uop->src_reg_a_real);
+    int index_reg = HOST_REG_GET(uop->src_reg_b_real);
+    int scale     = (int) ((uop->type >> UOP_SIB_SCALE_SHIFT) & 3);
+
+    host_x86_LEA_REG_REG_SHIFT_OFFSET(block, dest_reg, base_reg, index_reg, scale, (int32_t) uop->imm_data);
+    return 0;
+}
+
+static int
 codegen_IMUL(codeblock_t *block, uop_t *uop)
 {
     int dest_reg  = HOST_REG_GET(uop->dest_reg_a_real);
@@ -1620,9 +1632,7 @@ codegen_mem_emit_reg_addr(codeblock_t *block, const uop_t *uop, int addr_reg, ui
         host_x86_LEA_REG_IMM(block, REG_ESI, addr_reg, offset);
         return;
     }
-    host_x86_LEA_REG_REG(block, REG_ESI, HOST_REG_GET(uop->src_reg_a_real), addr_reg);
-    if (offset)
-        host_x86_ADD32_REG_IMM(block, REG_ESI, offset);
+    host_x86_LEA_REG_REG_SHIFT_OFFSET(block, REG_ESI, HOST_REG_GET(uop->src_reg_a_real), addr_reg, 0, (int32_t) offset);
 }
 
 static int
@@ -3870,6 +3880,9 @@ const uOpFn uop_handlers[UOP_MAX] = {
     [UOP_ADD_LSHIFT &
         UOP_MASK]
     = codegen_ADD_LSHIFT,
+    [UOP_LEA_SIB &
+        UOP_MASK]
+    = codegen_LEA_SIB,
     [UOP_IMUL &
         UOP_MASK]
     = codegen_IMUL,

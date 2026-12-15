@@ -233,6 +233,13 @@ reg_is_integer(ir_reg_t ir_reg)
     return (ireg_data[reg].type == REG_INTEGER && ireg_data[reg].native_size <= REG_DWORD);
 }
 
+int
+reg_is_dword(ir_reg_t ir_reg)
+{
+    int reg = IREG_GET_REG(ir_reg.reg);
+    return (ireg_data[reg].type == REG_INTEGER && ireg_data[reg].native_size == REG_DWORD);
+}
+
 void
 codegen_check_regs(void)
 {

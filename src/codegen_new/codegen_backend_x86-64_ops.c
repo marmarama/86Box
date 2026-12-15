@@ -725,6 +725,43 @@ host_x86_LEA_REG_REG_SHIFT(codeblock_t *block, int dst_reg, int src_reg_a, int s
                          (shift << 6) | ((src_reg_b & 7) << 3) | (src_reg_a & 7));
     }
 }
+void
+host_x86_LEA_REG_REG_SHIFT_OFFSET(codeblock_t *block, int dst_reg, int base_reg, int index_reg, int shift, int32_t offset)
+{
+    uint8_t sib;
+
+#ifndef RELEASE_BUILD
+    if ((index_reg & 7) == 4)
+        fatal("host_x86_LEA_REG_REG_SHIFT_OFFSET: invalid SIB index %d\n", index_reg);
+#endif
+    sib = (uint8_t) (((shift & 3) << 6) | ((index_reg & 7) << 3));
+    if (base_reg == -1) {
+        codegen_alloc_bytes(block, 8);
+        if ((dst_reg & 8) || (index_reg & 8))
+            codegen_addbyte(block, rex_byte(0, dst_reg, index_reg, 0));
+        codegen_addbyte3(block, 0x8d, 0x04 | ((dst_reg & 7) << 3), sib | 5);
+        codegen_addlong(block, (uint32_t) offset);
+        return;
+    }
+    sib |= (uint8_t) (base_reg & 7);
+    if (offset == 0 && (base_reg & 7) != 5) {
+        codegen_alloc_bytes(block, 4);
+        if ((dst_reg & 8) || (index_reg & 8) || (base_reg & 8))
+            codegen_addbyte(block, rex_byte(0, dst_reg, index_reg, base_reg));
+        codegen_addbyte3(block, 0x8d, 0x04 | ((dst_reg & 7) << 3), sib);
+    } else if (is_imm8(offset)) {
+        codegen_alloc_bytes(block, 5);
+        if ((dst_reg & 8) || (index_reg & 8) || (base_reg & 8))
+            codegen_addbyte(block, rex_byte(0, dst_reg, index_reg, base_reg));
+        codegen_addbyte4(block, 0x8d, 0x44 | ((dst_reg & 7) << 3), sib, (uint8_t) offset);
+    } else {
+        codegen_alloc_bytes(block, 8);
+        if ((dst_reg & 8) || (index_reg & 8) || (base_reg & 8))
+            codegen_addbyte(block, rex_byte(0, dst_reg, index_reg, base_reg));
+        codegen_addbyte3(block, 0x8d, 0x84 | ((dst_reg & 7) << 3), sib);
+        codegen_addlong(block, (uint32_t) offset);
+    }
+}
 
 void
 host_x86_MOV8_ABS_IMM(codeblock_t *block, void *p, uint32_t imm_data)

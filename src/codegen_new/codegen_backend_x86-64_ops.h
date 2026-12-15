@@ -66,6 +66,7 @@ void host_x86_LEA_REG_IMM(codeblock_t *block, int dst_reg, int src_reg, uint32_t
 void host_x86_LEA64_REG_OFFSET(codeblock_t *block, int dst_reg, int base_reg, int32_t offset);
 void host_x86_LEA_REG_REG(codeblock_t *block, int dst_reg, int src_reg_a, int src_reg_b);
 void host_x86_LEA_REG_REG_SHIFT(codeblock_t *block, int dst_reg, int src_reg_a, int src_reg_b, int shift);
+void host_x86_LEA_REG_REG_SHIFT_OFFSET(codeblock_t *block, int dst_reg, int base_reg, int index_reg, int shift, int32_t offset);
 
 void host_x86_MOV8_ABS_IMM(codeblock_t *block, void *p, uint32_t imm_data);
 void host_x86_MOV16_ABS_IMM(codeblock_t *block, void *p, uint16_t imm_data);

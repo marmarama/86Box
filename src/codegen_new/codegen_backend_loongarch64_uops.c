@@ -195,6 +195,31 @@ codegen_ADD_LSHIFT(codeblock_t *block, uop_t *uop)
 }
 
 static int
+codegen_LEA_SIB(codeblock_t *block, uop_t *uop)
+{
+    int      dest_reg  = HOST_REG_GET(uop->dest_reg_a_real);
+    int      src_reg_b = HOST_REG_GET(uop->src_reg_b_real);
+    int      scale     = (int) ((uop->type >> UOP_SIB_SCALE_SHIFT) & 3);
+    uint32_t disp      = (uint32_t) uop->imm_data;
+
+    if (ir_reg_is_invalid(uop->src_reg_a)) {
+        if (scale)
+            host_loong64_SHL_W_IMM(block, dest_reg, src_reg_b, scale);
+        else if (dest_reg != src_reg_b)
+            host_loong64_MOV_REG(block, dest_reg, src_reg_b);
+    } else {
+        int src_reg_a = HOST_REG_GET(uop->src_reg_a_real);
+        if (scale)
+            host_loong64_ALSL_D(block, dest_reg, src_reg_b, src_reg_a, scale);
+        else
+            host_loong64_ADDX_REG(block, dest_reg, src_reg_a, src_reg_b);
+    }
+    if (disp)
+        host_loong64_ADD_W_IMM(block, dest_reg, dest_reg, disp);
+    return 0;
+}
+
+static int
 codegen_AND(codeblock_t *block, uop_t *uop)
 {
     int dest_reg   = HOST_REG_GET(uop->dest_reg_a_real);
@@ -2159,6 +2184,7 @@ const uOpFn uop_handlers[UOP_MAX] = {
     [UOP_ADD & UOP_MASK]       = codegen_ADD,
     [UOP_ADD_IMM & UOP_MASK]   = codegen_ADD_IMM,
     [UOP_ADD_LSHIFT & UOP_MASK] = codegen_ADD_LSHIFT,
+    [UOP_LEA_SIB & UOP_MASK] = codegen_LEA_SIB,
     [UOP_AND & UOP_MASK]       = codegen_AND,
     [UOP_ANDN & UOP_MASK]      = codegen_ANDN,
     [UOP_IMUL & UOP_MASK]      = codegen_IMUL,

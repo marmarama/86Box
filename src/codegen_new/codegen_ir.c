@@ -74,6 +74,17 @@ duplicate_uop(ir_data_t *ir, uop_t *uop, int offset)
 }
 
 static inline void
+peephole_acquire_src_reg(ir_reg_t ir_reg)
+{
+    if (ir_reg.reg != IREG_INVALID) {
+        reg_version_t *src_regv = &reg_version[ir_reg.version][IREG_GET_REG(ir_reg.reg)];
+        src_regv->refcount++;
+        if (src_regv->refcount > max_version_refcount)
+            max_version_refcount = src_regv->refcount;
+    }
+}
+
+static inline void
 peephole_release_src_reg(ir_reg_t ir_reg)
 {
     if (ir_reg.reg != IREG_INVALID) {
@@ -82,6 +93,26 @@ peephole_release_src_reg(ir_reg_t ir_reg)
         if (!src_regv->refcount && ir_reg.version > 0 && !(src_regv->flags & REG_FLAGS_REQUIRED))
             add_to_dead_list(src_regv, IREG_GET_REG(ir_reg.reg), ir_reg.version);
     }
+}
+
+static inline int
+reg_is_dword_trackable(ir_reg_t r)
+{
+    if (r.reg == IREG_INVALID || !reg_is_dword(r))
+        return 0;
+    int idx = IREG_GET_REG(r.reg);
+    return idx != IREG_cycles && idx != IREG_exit_request;
+}
+
+static inline int
+affine_base_live(ir_reg_t b, const uint16_t *cur_version)
+{
+    if (b.reg == IREG_INVALID)
+        return 0;
+    int idx = IREG_GET_REG(b.reg);
+    return cur_version[idx] == b.version &&
+           !(reg_version[b.version][idx].flags & (REG_FLAGS_DEAD | REG_FLAGS_ON_DEAD_LIST)) &&
+           reg_version[b.version][idx].refcount < REG_REFCOUNT_MAX;
 }
 
 #define FLAG_LIVE_OP   (1 << 0)
@@ -287,8 +318,15 @@ codegen_ir_peephole(ir_data_t *ir)
     uint32_t const_val[IREG_COUNT];
     uint16_t const_version[IREG_COUNT];
     uint8_t  const_valid[IREG_COUNT];
+    uint16_t cur_version[IREG_COUNT];
+    ir_reg_t affine_base[IREG_COUNT];
+    uint32_t affine_disp[IREG_COUNT];
+    uint16_t affine_ver[IREG_COUNT];
+    uint8_t  affine_valid[IREG_COUNT];
 
     memset(const_valid, 0, sizeof(const_valid));
+    memset(cur_version, 0, sizeof(cur_version));
+    memset(affine_valid, 0, sizeof(affine_valid));
 
     for (int c = 0; c < ir->wr_pos; c++) {
         uop_t *uop = &ir->uops[c];
@@ -296,17 +334,127 @@ codegen_ir_peephole(ir_data_t *ir)
         if ((uop->type & UOP_MASK) == UOP_INVALID)
             continue;
 
-        /* Invalidate constants across barriers, branches, and loop boundaries */
-        if (uop->type & (UOP_TYPE_BARRIER | UOP_TYPE_ORDER_BARRIER | UOP_TYPE_JUMP_DEST | UOP_TYPE_JUMP)) {
+        uint32_t uop_masked = uop->type & UOP_MASK;
+
+        if (uop_masked == (UOP_LOOP_LABEL & UOP_MASK) ||
+            uop_masked == (UOP_LOOP_JMP & UOP_MASK)) {
             memset(const_valid, 0, sizeof(const_valid));
-        }
-        if ((uop->type & UOP_MASK) == (UOP_LOOP_LABEL & UOP_MASK) ||
-            (uop->type & UOP_MASK) == (UOP_LOOP_JMP & UOP_MASK)) {
-            memset(const_valid, 0, sizeof(const_valid));
+            memset(affine_valid, 0, sizeof(affine_valid));
             continue;
         }
 
-        uint32_t uop_masked = uop->type & UOP_MASK;
+        /* Fold constant and affine base+disp addresses into memory uOps without
+           wiping register tracking across non-faulting memory accesses. */
+        if (uop_is_mem_access(uop->type)) {
+            if (uop_masked == (UOP_MEM_LOAD_REG & UOP_MASK) ||
+                uop_masked == (UOP_MEM_STORE_REG & UOP_MASK) ||
+                uop_masked == (UOP_MEM_LOAD_SINGLE & UOP_MASK) ||
+                uop_masked == (UOP_MEM_LOAD_DOUBLE & UOP_MASK) ||
+                uop_masked == (UOP_MEM_STORE_SINGLE & UOP_MASK) ||
+                uop_masked == (UOP_MEM_STORE_DOUBLE & UOP_MASK)) {
+                int src_b_is_const = 0;
+                uint32_t c_val_b = 0;
+                if (uop->src_reg_b.reg != IREG_INVALID && reg_is_integer(uop->src_reg_b)) {
+                    int breg = IREG_GET_REG(uop->src_reg_b.reg);
+                    if (const_valid[breg] && const_version[breg] == uop->src_reg_b.version) {
+                        src_b_is_const = 1;
+                        c_val_b        = const_val[breg];
+                    }
+                }
+                if (src_b_is_const) {
+                    if (uop_masked == (UOP_MEM_LOAD_REG & UOP_MASK) &&
+                        reg_is_integer(uop->dest_reg_a) &&
+                        (!uop->is_a16 || uop->imm_data == 0)) {
+                        peephole_release_src_reg(uop->src_reg_b);
+                        uop->src_reg_b = invalid_ir_reg;
+                        uop->imm_data += c_val_b;
+                        uop->type = (uop->type & ~UOP_MASK) | (UOP_MEM_LOAD_ABS & UOP_MASK) | UOP_TYPE_PARAMS_IMM;
+                        codegen_stats.uops_peephole_folded++;
+                    } else if (uop_masked == (UOP_MEM_STORE_REG & UOP_MASK) &&
+                               reg_is_integer(uop->src_reg_c) && !uop->is_a16) {
+                        peephole_release_src_reg(uop->src_reg_b);
+                        uop->src_reg_b = uop->src_reg_c;
+                        uop->src_reg_c = invalid_ir_reg;
+                        uop->imm_data += c_val_b;
+                        uop->type = (uop->type & ~UOP_MASK) | (UOP_MEM_STORE_ABS & UOP_MASK) | UOP_TYPE_PARAMS_IMM;
+                        codegen_stats.uops_peephole_folded++;
+                    }
+                } else if (!uop->is_a16 && uop->src_reg_b.reg != IREG_INVALID) {
+                    int breg = IREG_GET_REG(uop->src_reg_b.reg);
+                    if (affine_valid[breg] && affine_ver[breg] == uop->src_reg_b.version &&
+                        affine_base_live(affine_base[breg], cur_version)) {
+                        peephole_acquire_src_reg(affine_base[breg]);
+                        peephole_release_src_reg(uop->src_reg_b);
+                        uop->src_reg_b = affine_base[breg];
+                        uop->imm_data += affine_disp[breg];
+                        uop->type |= UOP_TYPE_PARAMS_IMM;
+                        codegen_stats.uops_peephole_folded++;
+                    }
+                }
+            } else if ((uop_masked == (UOP_MEM_STORE_IMM_8 & UOP_MASK) ||
+                        uop_masked == (UOP_MEM_STORE_IMM_16 & UOP_MASK) ||
+                        uop_masked == (UOP_MEM_STORE_IMM_32 & UOP_MASK)) &&
+                       !uop->is_a16 && uop->src_reg_b.reg != IREG_INVALID) {
+                /* MEM_STORE_IMM_* stores the immediate value (not an offset) in imm_data;
+                   only zero-disp copy-prop of src_reg_b is safe here. */
+                int breg = IREG_GET_REG(uop->src_reg_b.reg);
+                if (affine_valid[breg] && affine_ver[breg] == uop->src_reg_b.version &&
+                    affine_disp[breg] == 0 && affine_base_live(affine_base[breg], cur_version)) {
+                    peephole_acquire_src_reg(affine_base[breg]);
+                    peephole_release_src_reg(uop->src_reg_b);
+                    uop->src_reg_b = affine_base[breg];
+                    codegen_stats.uops_peephole_folded++;
+                }
+            }
+            if (uop->dest_reg_a.reg != IREG_INVALID) {
+                int dreg = IREG_GET_REG(uop->dest_reg_a.reg);
+                cur_version[dreg]  = uop->dest_reg_a.version;
+                const_valid[dreg]  = 0;
+                affine_valid[dreg] = 0;
+            }
+            continue;
+        }
+
+        /* Zero-displacement copy-propagation into comparisons, tests, and SETCC
+           before clearing tracking on barriers/branches. */
+        if ((uop_masked >= (UOP_CMP_JB_DEST & UOP_MASK) && uop_masked <= (UOP_CMP_IMM_JNLE_DEST & UOP_MASK)) ||
+            uop_masked == (UOP_CMP_IMM_JZ & UOP_MASK) ||
+            uop_masked == (UOP_CMP_JB & UOP_MASK) ||
+            uop_masked == (UOP_CMP_JNBE & UOP_MASK) ||
+            uop_masked == (UOP_TEST_JNS_DEST & UOP_MASK) ||
+            uop_masked == (UOP_TEST_JS_DEST & UOP_MASK) ||
+            uop_masked == (UOP_SETCC & UOP_MASK)) {
+            if (uop->src_reg_a.reg != IREG_INVALID) {
+                int areg = IREG_GET_REG(uop->src_reg_a.reg);
+                if (affine_valid[areg] && affine_ver[areg] == uop->src_reg_a.version &&
+                    affine_disp[areg] == 0 && affine_base_live(affine_base[areg], cur_version)) {
+                    peephole_acquire_src_reg(affine_base[areg]);
+                    peephole_release_src_reg(uop->src_reg_a);
+                    uop->src_reg_a = affine_base[areg];
+                    codegen_stats.uops_peephole_folded++;
+                }
+            }
+            if (uop->src_reg_b.reg != IREG_INVALID) {
+                int breg = IREG_GET_REG(uop->src_reg_b.reg);
+                if (affine_valid[breg] && affine_ver[breg] == uop->src_reg_b.version &&
+                    affine_disp[breg] == 0 && affine_base_live(affine_base[breg], cur_version)) {
+                    peephole_acquire_src_reg(affine_base[breg]);
+                    peephole_release_src_reg(uop->src_reg_b);
+                    uop->src_reg_b = affine_base[breg];
+                    codegen_stats.uops_peephole_folded++;
+                }
+            }
+        }
+
+        /* Invalidate constants and affine bases across barriers, branches, and jump targets */
+        if (uop->type & (UOP_TYPE_BARRIER | UOP_TYPE_ORDER_BARRIER | UOP_TYPE_JUMP_DEST | UOP_TYPE_JUMP)) {
+            memset(const_valid, 0, sizeof(const_valid));
+            memset(affine_valid, 0, sizeof(affine_valid));
+            if (uop->dest_reg_a.reg != IREG_INVALID) {
+                cur_version[IREG_GET_REG(uop->dest_reg_a.reg)] = uop->dest_reg_a.version;
+            }
+            continue;
+        }
 
         /* 1. Self-cancelling operations: XOR R, R or SUB R, R -> MOV_IMM 0 (integer) */
         if (uop_masked == (UOP_XOR & UOP_MASK) || uop_masked == (UOP_SUB & UOP_MASK)) {
@@ -322,12 +470,8 @@ codegen_ir_peephole(ir_data_t *ir)
                 uop->src_reg_a = invalid_ir_reg;
                 uop->src_reg_b = invalid_ir_reg;
 
-                int dreg            = IREG_GET_REG(uop->dest_reg_a.reg);
-                const_val[dreg]     = 0;
-                const_version[dreg] = uop->dest_reg_a.version;
-                const_valid[dreg]   = 1;
                 codegen_stats.uops_peephole_folded++;
-                continue;
+                goto update_dest;
             }
         }
 
@@ -348,6 +492,58 @@ codegen_ir_peephole(ir_data_t *ir)
             if (const_valid[sreg] && const_version[sreg] == uop->src_reg_b.version) {
                 src_b_is_const = 1;
                 c_val_b        = const_val[sreg];
+            }
+        }
+
+        /* 2b. Constant and affine folding for UOP_LEA_SIB */
+        if (uop_masked == (UOP_LEA_SIB & UOP_MASK)) {
+            if (src_a_is_const) {
+                uop->imm_data += c_val_a;
+                peephole_release_src_reg(uop->src_reg_a);
+                uop->src_reg_a = invalid_ir_reg;
+                src_a_is_const = 0;
+                codegen_stats.uops_peephole_folded++;
+            }
+            if (src_b_is_const) {
+                int scale = (int) ((uop->type >> UOP_SIB_SCALE_SHIFT) & 3);
+                uop->imm_data += (c_val_b << scale);
+                peephole_release_src_reg(uop->src_reg_b);
+                uop->src_reg_b = invalid_ir_reg;
+                uop->type &= ~UOP_SIB_SCALE_MASK;
+                src_b_is_const = 0;
+                if (ir_reg_is_invalid(uop->src_reg_a)) {
+                    uop->type = (uop->type & ~UOP_MASK) | (UOP_MOV_IMM & UOP_MASK) | UOP_TYPE_PARAMS_IMM;
+                } else if (uop->imm_data == 0) {
+                    uop->type = (uop->type & ~(UOP_MASK | UOP_TYPE_PARAMS_IMM)) | (UOP_MOV & UOP_MASK);
+                } else {
+                    uop->type = (uop->type & ~UOP_MASK) | (UOP_ADD_IMM & UOP_MASK) | UOP_TYPE_PARAMS_IMM;
+                }
+                uop_masked = uop->type & UOP_MASK;
+                codegen_stats.uops_peephole_folded++;
+                if (uop_masked == (UOP_MOV_IMM & UOP_MASK))
+                    goto update_dest;
+            } else {
+                if (uop->src_reg_a.reg != IREG_INVALID) {
+                    int areg = IREG_GET_REG(uop->src_reg_a.reg);
+                    if (affine_valid[areg] && affine_ver[areg] == uop->src_reg_a.version &&
+                        affine_base_live(affine_base[areg], cur_version)) {
+                        peephole_acquire_src_reg(affine_base[areg]);
+                        peephole_release_src_reg(uop->src_reg_a);
+                        uop->src_reg_a = affine_base[areg];
+                        uop->imm_data += affine_disp[areg];
+                        codegen_stats.uops_peephole_folded++;
+                    }
+                }
+                if (uop->src_reg_b.reg != IREG_INVALID) {
+                    int breg = IREG_GET_REG(uop->src_reg_b.reg);
+                    if (affine_valid[breg] && affine_ver[breg] == uop->src_reg_b.version &&
+                        affine_disp[breg] == 0 && affine_base_live(affine_base[breg], cur_version)) {
+                        peephole_acquire_src_reg(affine_base[breg]);
+                        peephole_release_src_reg(uop->src_reg_b);
+                        uop->src_reg_b = affine_base[breg];
+                        codegen_stats.uops_peephole_folded++;
+                    }
+                }
             }
         }
 
@@ -488,6 +684,7 @@ codegen_ir_peephole(ir_data_t *ir)
                 /* Identity immediate -> UOP_MOV (eligible for zero-cost register rename) */
                 uop->type     = (uop->type & ~(UOP_MASK | UOP_TYPE_PARAMS_IMM)) | (UOP_MOV & UOP_MASK);
                 uop->imm_data = 0;
+                uop_masked    = uop->type & UOP_MASK;
                 codegen_stats.uops_peephole_folded++;
             }
 
@@ -501,24 +698,76 @@ codegen_ir_peephole(ir_data_t *ir)
                 uop->imm_data  = res;
                 uop->src_reg_a = invalid_ir_reg;
                 uop->src_reg_b = invalid_ir_reg;
+                uop_masked     = uop->type & UOP_MASK;
+                goto update_dest;
+            }
 
-                int dreg            = IREG_GET_REG(uop->dest_reg_a.reg);
-                const_val[dreg]     = res;
-                const_version[dreg] = uop->dest_reg_a.version;
-                const_valid[dreg]   = 1;
-                continue;
+            /* Affine chaining on UOP_ADD_IMM / UOP_SUB_IMM */
+            if (!src_a_is_const &&
+                (uop_masked == (UOP_ADD_IMM & UOP_MASK) || uop_masked == (UOP_SUB_IMM & UOP_MASK)) &&
+                uop->src_reg_a.reg != IREG_INVALID) {
+                int areg = IREG_GET_REG(uop->src_reg_a.reg);
+                if (affine_valid[areg] && affine_ver[areg] == uop->src_reg_a.version &&
+                    affine_base_live(affine_base[areg], cur_version)) {
+                    uint32_t delta    = (uop_masked == (UOP_SUB_IMM & UOP_MASK))
+                                            ? (uint32_t) (-(int32_t) uop->imm_data)
+                                            : (uint32_t) uop->imm_data;
+                    uint32_t new_disp = affine_disp[areg] + delta;
+                    peephole_acquire_src_reg(affine_base[areg]);
+                    peephole_release_src_reg(uop->src_reg_a);
+                    uop->src_reg_a = affine_base[areg];
+                    if (new_disp == 0) {
+                        uop->type     = (uop->type & ~(UOP_MASK | UOP_TYPE_PARAMS_IMM)) | (UOP_MOV & UOP_MASK);
+                        uop->imm_data = 0;
+                    } else {
+                        uop->type     = (uop->type & ~UOP_MASK) | (UOP_ADD_IMM & UOP_MASK) | UOP_TYPE_PARAMS_IMM;
+                        uop->imm_data = new_disp;
+                    }
+                    uop_masked = uop->type & UOP_MASK;
+                    codegen_stats.uops_peephole_folded++;
+                }
             }
         }
 
-        /* 4. Update or invalidate constant tracking on write */
+update_dest:
+        /* 4. Update or invalidate constant and affine tracking on write */
         if (uop->dest_reg_a.reg != IREG_INVALID) {
             int dreg = IREG_GET_REG(uop->dest_reg_a.reg);
-            if ((uop->type & UOP_MASK) == (UOP_MOV_IMM & UOP_MASK) && reg_is_integer(uop->dest_reg_a)) {
+            cur_version[dreg] = uop->dest_reg_a.version;
+            if (uop_masked == (UOP_MOV_IMM & UOP_MASK) && reg_is_integer(uop->dest_reg_a)) {
                 const_val[dreg]     = uop->imm_data;
                 const_version[dreg] = uop->dest_reg_a.version;
                 const_valid[dreg]   = 1;
+                affine_valid[dreg]  = 0;
             } else {
                 const_valid[dreg] = 0;
+                if (reg_is_dword_trackable(uop->dest_reg_a) && reg_is_dword_trackable(uop->src_reg_a)) {
+                    int sreg = IREG_GET_REG(uop->src_reg_a.reg);
+                    if (uop_masked == (UOP_MOV & UOP_MASK)) {
+                        if (affine_valid[sreg] && affine_ver[sreg] == uop->src_reg_a.version &&
+                            affine_base_live(affine_base[sreg], cur_version)) {
+                            affine_base[dreg] = affine_base[sreg];
+                            affine_disp[dreg] = affine_disp[sreg];
+                        } else {
+                            affine_base[dreg] = uop->src_reg_a;
+                            affine_disp[dreg] = 0;
+                        }
+                        affine_ver[dreg]   = uop->dest_reg_a.version;
+                        affine_valid[dreg] = 1;
+                    } else if (uop_masked == (UOP_ADD_IMM & UOP_MASK) ||
+                               uop_masked == (UOP_SUB_IMM & UOP_MASK)) {
+                        affine_base[dreg]  = uop->src_reg_a;
+                        affine_disp[dreg]  = (uop_masked == (UOP_SUB_IMM & UOP_MASK))
+                                                 ? (uint32_t) (-(int32_t) uop->imm_data)
+                                                 : (uint32_t) uop->imm_data;
+                        affine_ver[dreg]   = uop->dest_reg_a.version;
+                        affine_valid[dreg] = 1;
+                    } else {
+                        affine_valid[dreg] = 0;
+                    }
+                } else {
+                    affine_valid[dreg] = 0;
+                }
             }
         }
     }

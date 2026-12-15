@@ -416,7 +416,13 @@ extern int codegen_flat_ss;
    width=8 writes ((rem & 0xff) << 8) | (quo & 0xff); width=16/32 write quotient */
 #define UOP_IDIV (UOP_TYPE_PARAMS_REGS | UOP_TYPE_PARAMS_IMM | UOP_TYPE_ORDER_BARRIER | 0xd9)
 
-#define UOP_MAX     0xda
+#define UOP_SIB_SCALE_SHIFT 16
+#define UOP_SIB_SCALE_MASK  (3u << UOP_SIB_SCALE_SHIFT)
+/* UOP_LEA_SIB - dest_reg = (src_reg_a != INVALID ? src_reg_a : 0) + (src_reg_b << scale) + imm_data
+   scale (0..3) is encoded in (type >> UOP_SIB_SCALE_SHIFT) & 3; imm_data is 32-bit displacement. */
+#define UOP_LEA_SIB (UOP_TYPE_PARAMS_REGS | UOP_TYPE_PARAMS_IMM | 0xda)
+
+#define UOP_MAX     0xdb
 
 #define UOP_INVALID 0xff
 
@@ -918,6 +924,19 @@ extern int codegen_fp_enter(void);
 #define uop_ADD(ir, dst_reg, src_reg_a, src_reg_b)               uop_gen_reg_dst_src2(UOP_ADD, ir, dst_reg, src_reg_a, src_reg_b)
 #define uop_ADD_IMM(ir, dst_reg, src_reg, imm)                   uop_gen_reg_dst_src_imm(UOP_ADD_IMM, ir, dst_reg, src_reg, imm)
 #define uop_ADD_LSHIFT(ir, dst_reg, src_reg_a, src_reg_b, shift) uop_gen_reg_dst_src2_imm(UOP_ADD_LSHIFT, ir, dst_reg, src_reg_a, src_reg_b, shift)
+
+static inline void
+uop_LEA_SIB(ir_data_t *ir, int dest_reg, int base_reg, int index_reg, int scale, uint32_t disp)
+{
+    uint32_t uop_type = UOP_LEA_SIB | (((uint32_t) (scale & 3)) << UOP_SIB_SCALE_SHIFT);
+    uop_t   *uop      = uop_alloc(ir, uop_type);
+
+    uop->type       = uop_type;
+    uop->src_reg_a  = (base_reg != IREG_INVALID) ? codegen_reg_read(base_reg) : invalid_ir_reg;
+    uop->src_reg_b  = codegen_reg_read(index_reg);
+    uop->dest_reg_a = codegen_reg_write(dest_reg, ir->wr_pos - 1);
+    uop->imm_data   = disp;
+}
 #define uop_AND(ir, dst_reg, src_reg_a, src_reg_b)               uop_gen_reg_dst_src2(UOP_AND, ir, dst_reg, src_reg_a, src_reg_b)
 #define uop_AND_IMM(ir, dst_reg, src_reg, imm)                   uop_gen_reg_dst_src_imm(UOP_AND_IMM, ir, dst_reg, src_reg, imm)
 #define uop_ANDN(ir, dst_reg, src_reg_a, src_reg_b)              uop_gen_reg_dst_src2(UOP_ANDN, ir, dst_reg, src_reg_a, src_reg_b)

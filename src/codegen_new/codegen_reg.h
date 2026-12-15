@@ -442,6 +442,7 @@ codegen_reg_read(int reg)
 }
 
 int reg_is_integer(ir_reg_t ir_reg);
+int reg_is_dword(ir_reg_t ir_reg);
 
 static inline int
 reg_is_dword_native(int reg)

@@ -222,77 +222,85 @@ codegen_generate_ea_32_long(ir_data_t *ir, x86seg *op_ea_seg, uint32_t fetchdat,
     int          extra_bytes = 0;
 
     if (cpu_rm == 4) {
-        uint8_t sib = fetchdat >> 8;
+        uint8_t sib          = fetchdat >> 8;
+        int     base         = sib & 7;
+        int     index        = (sib >> 3) & 7;
+        int     scale        = sib >> 6;
+        int     dynamic_disp = (block->flags & CODEBLOCK_NO_IMMEDIATES) &&
+                               (cpu_mod == 2 || (cpu_mod == 0 && base == 5));
         (*op_pc)++;
 
-        switch (cpu_mod) {
-            case 0:
-                if ((sib & 7) == 5) {
-                    if (block->flags & CODEBLOCK_NO_IMMEDIATES) {
-                        LOAD_IMMEDIATE_FROM_RAM_32(block, ir, IREG_eaaddr, cs + (*op_pc) + 1);
-                        extra_bytes = 1;
-                    } else {
-                        new_eaaddr = fastreadl(cs + (*op_pc) + 1);
-                        uop_MOV_IMM(ir, IREG_eaaddr, new_eaaddr);
-                        extra_bytes = 5;
-                    }
-                    (*op_pc) += 4;
-                } else {
-                    uop_MOV(ir, IREG_eaaddr, sib & 7);
-                    extra_bytes = 1;
-                }
-                break;
-            case 1:
-                new_eaaddr = (uint32_t) (int8_t) ((fetchdat >> 16) & 0xff);
-                uop_MOV_IMM(ir, IREG_eaaddr, new_eaaddr);
-                uop_ADD(ir, IREG_eaaddr, IREG_eaaddr, sib & 7);
-                (*op_pc)++;
-                extra_bytes = 2;
-                break;
-            case 2:
-                if (block->flags & CODEBLOCK_NO_IMMEDIATES) {
-                    LOAD_IMMEDIATE_FROM_RAM_32(block, ir, IREG_eaaddr, cs + (*op_pc) + 1);
-                    extra_bytes = 1;
-                } else {
-                    new_eaaddr = fastreadl(cs + (*op_pc) + 1);
-                    uop_MOV_IMM(ir, IREG_eaaddr, new_eaaddr);
-                    extra_bytes = 5;
-                }
-                (*op_pc) += 4;
-                uop_ADD(ir, IREG_eaaddr, IREG_eaaddr, sib & 7);
-                break;
+        if (dynamic_disp) {
+            if (cpu_mod == 0) {
+                LOAD_IMMEDIATE_FROM_RAM_32(block, ir, IREG_eaaddr, cs + (*op_pc) + 1);
+                extra_bytes = 1;
+            } else {
+                LOAD_IMMEDIATE_FROM_RAM_32(block, ir, IREG_eaaddr, cs + (*op_pc) + 1);
+                extra_bytes = 1;
+                uop_ADD(ir, IREG_eaaddr, IREG_eaaddr, base);
+            }
+            (*op_pc) += 4;
+            if (stack_offset && base == 4)
+                uop_ADD_IMM(ir, IREG_eaaddr, IREG_eaaddr, stack_offset);
+            if (index != 4) {
+                if (scale == 0)
+                    uop_ADD(ir, IREG_eaaddr, IREG_eaaddr, index);
+                else
+                    uop_ADD_LSHIFT(ir, IREG_eaaddr, IREG_eaaddr, index, scale);
+            }
+        } else {
+            uint32_t disp      = 0;
+            int      has_base  = !(cpu_mod == 0 && base == 5);
+            int      has_index = (index != 4);
 
-            default:
-                break;
-        }
-        if (stack_offset && (sib & 7) == 4 && (cpu_mod || (sib & 7) != 5)) { /*ESP*/
-            uop_ADD_IMM(ir, IREG_eaaddr, IREG_eaaddr, stack_offset);
-#if 0
-            addbyte(0x05);
-            addlong(stack_offset);
-#endif
-        }
-        if (((sib & 7) == 4 || (cpu_mod && (sib & 7) == 5)) && !op_ssegs)
-            op_ea_seg = &cpu_state.seg_ss;
-        if (((sib >> 3) & 7) != 4) {
-            switch (sib >> 6) {
+            switch (cpu_mod) {
                 case 0:
-                    uop_ADD(ir, IREG_eaaddr, IREG_eaaddr, (sib >> 3) & 7);
+                    if (base == 5) {
+                        disp        = fastreadl(cs + (*op_pc) + 1);
+                        extra_bytes = 5;
+                        (*op_pc) += 4;
+                    } else {
+                        extra_bytes = 1;
+                    }
                     break;
                 case 1:
-                    uop_ADD_LSHIFT(ir, IREG_eaaddr, IREG_eaaddr, (sib >> 3) & 7, 1);
+                    disp        = (uint32_t) (int8_t) ((fetchdat >> 16) & 0xff);
+                    extra_bytes = 2;
+                    (*op_pc)++;
                     break;
                 case 2:
-                    uop_ADD_LSHIFT(ir, IREG_eaaddr, IREG_eaaddr, (sib >> 3) & 7, 2);
+                    disp        = fastreadl(cs + (*op_pc) + 1);
+                    extra_bytes = 5;
+                    (*op_pc) += 4;
                     break;
-                case 3:
-                    uop_ADD_LSHIFT(ir, IREG_eaaddr, IREG_eaaddr, (sib >> 3) & 7, 3);
-                    break;
-
                 default:
                     break;
             }
+            if (stack_offset && base == 4 && has_base)
+                disp += (uint32_t) stack_offset;
+
+            if (has_base && has_index) {
+                uop_LEA_SIB(ir, IREG_eaaddr, base, index, scale, disp);
+            } else if (has_base) {
+                if (disp)
+                    uop_ADD_IMM(ir, IREG_eaaddr, base, disp);
+                else
+                    uop_MOV(ir, IREG_eaaddr, base);
+            } else if (has_index) {
+                if (scale == 0) {
+                    if (disp)
+                        uop_ADD_IMM(ir, IREG_eaaddr, index, disp);
+                    else
+                        uop_MOV(ir, IREG_eaaddr, index);
+                } else {
+                    uop_LEA_SIB(ir, IREG_eaaddr, IREG_INVALID, index, scale, disp);
+                }
+            } else {
+                uop_MOV_IMM(ir, IREG_eaaddr, disp);
+            }
         }
+        if ((base == 4 || (cpu_mod && base == 5)) && !op_ssegs)
+            op_ea_seg = &cpu_state.seg_ss;
     } else {
         if (!cpu_mod && cpu_rm == 5) {
             if (block->flags & CODEBLOCK_NO_IMMEDIATES) {
@@ -305,25 +313,34 @@ codegen_generate_ea_32_long(ir_data_t *ir, x86seg *op_ea_seg, uint32_t fetchdat,
 
             (*op_pc) += 4;
         } else {
-            uop_MOV(ir, IREG_eaaddr, cpu_rm);
             if (cpu_mod) {
                 if (cpu_rm == 5 && !op_ssegs)
                     op_ea_seg = &cpu_state.seg_ss;
                 if (cpu_mod == 1) {
-                    uop_ADD_IMM(ir, IREG_eaaddr, IREG_eaaddr, (uint32_t) (int8_t) (fetchdat >> 8));
+                    uint32_t disp = (uint32_t) (int8_t) (fetchdat >> 8);
+                    if (disp)
+                        uop_ADD_IMM(ir, IREG_eaaddr, cpu_rm, disp);
+                    else
+                        uop_MOV(ir, IREG_eaaddr, cpu_rm);
                     (*op_pc)++;
                     extra_bytes = 1;
                 } else {
                     if (block->flags & CODEBLOCK_NO_IMMEDIATES) {
+                        uop_MOV(ir, IREG_eaaddr, cpu_rm);
                         LOAD_IMMEDIATE_FROM_RAM_32(block, ir, IREG_temp0, cs + (*op_pc) + 1);
                         uop_ADD(ir, IREG_eaaddr, IREG_eaaddr, IREG_temp0);
                     } else {
                         new_eaaddr = fastreadl(cs + (*op_pc) + 1);
-                        uop_ADD_IMM(ir, IREG_eaaddr, IREG_eaaddr, new_eaaddr);
+                        if (new_eaaddr)
+                            uop_ADD_IMM(ir, IREG_eaaddr, cpu_rm, new_eaaddr);
+                        else
+                            uop_MOV(ir, IREG_eaaddr, cpu_rm);
                         extra_bytes = 4;
                     }
                     (*op_pc) += 4;
                 }
+            } else {
+                uop_MOV(ir, IREG_eaaddr, cpu_rm);
             }
         }
     }
