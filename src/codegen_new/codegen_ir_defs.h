@@ -190,7 +190,7 @@ extern int codegen_flat_ss;
 /*UOP_LOOP_LABEL - loop destination marker with barrier*/
 #define UOP_LOOP_LABEL       (UOP_TYPE_BARRIER | 0x72)
 /*UOP_LOOP_JMP - backward jump to UOP_LOOP_LABEL*/
-#define UOP_LOOP_JMP         (UOP_TYPE_PARAMS_POINTER | 0x73)
+#define UOP_LOOP_JMP         (UOP_TYPE_PARAMS_POINTER | UOP_TYPE_BARRIER | 0x73)
 
 /*UOP_CMP_JB_DEST - if (src_reg_a < src_reg_b) then jump to ptr*/
 #define UOP_CMP_JB_DEST (UOP_TYPE_PARAMS_REGS | UOP_TYPE_PARAMS_IMM | UOP_TYPE_PARAMS_POINTER | 0x62 | UOP_TYPE_ORDER_BARRIER | UOP_TYPE_JUMP)
@@ -500,6 +500,7 @@ uop_is_non_faulting_barrier(uint32_t uop_type)
            m == (UOP_EXIT_BLOCK & UOP_MASK) ||
            m == (UOP_EXIT_BLOCK_RET & UOP_MASK) ||
            m == (UOP_LOOP_LABEL & UOP_MASK) ||
+           m == (UOP_LOOP_JMP & UOP_MASK) ||
            m == (UOP_REBUILD_C & UOP_MASK);
 }
 

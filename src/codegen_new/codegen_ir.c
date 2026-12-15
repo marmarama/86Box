@@ -291,7 +291,7 @@ void
 codegen_ir_peephole(ir_data_t *ir)
 {
     uint32_t const_val[IREG_COUNT];
-    uint8_t  const_version[IREG_COUNT];
+    uint16_t const_version[IREG_COUNT];
     uint8_t  const_valid[IREG_COUNT];
 
     memset(const_valid, 0, sizeof(const_valid));
@@ -306,7 +306,8 @@ codegen_ir_peephole(ir_data_t *ir)
         if (uop->type & (UOP_TYPE_BARRIER | UOP_TYPE_ORDER_BARRIER | UOP_TYPE_JUMP_DEST | UOP_TYPE_JUMP)) {
             memset(const_valid, 0, sizeof(const_valid));
         }
-        if ((uop->type & UOP_MASK) == (UOP_LOOP_LABEL & UOP_MASK)) {
+        if ((uop->type & UOP_MASK) == (UOP_LOOP_LABEL & UOP_MASK) ||
+            (uop->type & UOP_MASK) == (UOP_LOOP_JMP & UOP_MASK)) {
             memset(const_valid, 0, sizeof(const_valid));
             continue;
         }
@@ -431,7 +432,7 @@ codegen_ir_peephole(ir_data_t *ir)
                     res    = (uint32_t) (((int32_t) c_val_a) >> (uop->imm_data & 31));
                     folded = 1;
                 } else if (uop_masked == (UOP_IMUL_IMM & UOP_MASK)) {
-                    res    = (uint32_t) (((int32_t) c_val_a) * ((int32_t) uop->imm_data));
+                    res    = c_val_a * uop->imm_data;
                     folded = 1;
                 }
             }
@@ -532,7 +533,7 @@ codegen_ir_peephole(ir_data_t *ir)
 static inline int
 is_subreg_int(ir_reg_t r)
 {
-    if (ir_reg_is_invalid(r) || !reg_is_integer(r))
+    if (ir_reg_is_invalid(r))
         return 0;
     int sz = IREG_GET_SIZE(r.reg);
     return (sz == IREG_SIZE_B || sz == IREG_SIZE_BH || sz == IREG_SIZE_W);
@@ -711,16 +712,26 @@ codegen_ir_lower_subregs(ir_data_t *ir)
                 uop_BFI(ir, dreg | IREG_SIZE_L, dreg | IREG_SIZE_L, IREG_temp4, d_lsb, d_width);
                 zext_width[dreg]       = 0;
                 zext_width[IREG_temp4] = is_signed ? 0 : (uint8_t) s_width;
+            } else if (d_is_sub && is_signed && d_width < 32) {
+                int target_dreg = dreg | IREG_SIZE_L;
+                uop_BFX(ir, IREG_temp4, sreg | IREG_SIZE_L, s_lsb, s_width, 1);
+                uop_BFX(ir, target_dreg, IREG_temp4, 0, d_width, 0);
+                if (reg_is_dword_native(dreg))
+                    zext_width[dreg] = (uint8_t) d_width;
+                else if (dreg < IREG_COUNT)
+                    zext_width[dreg] = 0;
+                zext_width[IREG_temp4] = 0;
             } else {
                 int target_dreg = dreg | IREG_SIZE_L;
-                if (!reg_needs_bfi(sreg) && !is_signed && s_lsb == 0 && zext_width[sreg] != 0 && zext_width[sreg] <= s_width) {
+                int eff_width   = (!is_signed && d_is_sub && d_width < s_width) ? d_width : s_width;
+                if (!reg_needs_bfi(sreg) && !is_signed && s_lsb == 0 && zext_width[sreg] != 0 && zext_width[sreg] <= eff_width) {
                     if (dreg != sreg || is_jump_dest[i])
                         uop_MOV(ir, target_dreg, sreg | IREG_SIZE_L);
                 } else {
-                    uop_BFX(ir, target_dreg, sreg | IREG_SIZE_L, s_lsb, s_width, is_signed);
+                    uop_BFX(ir, target_dreg, sreg | IREG_SIZE_L, s_lsb, eff_width, is_signed);
                 }
                 if (reg_is_dword_native(dreg))
-                    zext_width[dreg] = is_signed ? 0 : (uint8_t) s_width;
+                    zext_width[dreg] = is_signed ? 0 : (uint8_t) eff_width;
                 else if (dreg < IREG_COUNT)
                     zext_width[dreg] = 0;
             }
@@ -737,7 +748,7 @@ codegen_ir_lower_subregs(ir_data_t *ir)
             int      is_store_reg = (uop_masked == (UOP_MEM_STORE_REG & UOP_MASK));
 
             if (is_subreg_int(u->src_reg_a))
-                src_a_reg = lower_read_subreg(ir, u->src_reg_a, 0, IREG_temp3, zext_width);
+                src_a_reg = lower_read_subreg(ir, u->src_reg_a, 0, IREG_temp4, zext_width);
             if (!ir_reg_is_invalid(u->src_reg_b)) {
                 if (is_store_abs && is_subreg_int(u->src_reg_b)) {
                     int w = subreg_width(u->src_reg_b.reg);
@@ -899,24 +910,14 @@ codegen_ir_lower_subregs(ir_data_t *ir)
             uop_masked == (UOP_CMP_JB & UOP_MASK) || uop_masked == (UOP_CMP_JNBE & UOP_MASK)) {
             int src_a_reg = u->src_reg_a.reg;
             int src_b_reg = u->src_reg_b.reg;
-            int is_unsigned_cmp = (uop_masked == (UOP_CMP_JB & UOP_MASK) ||
-                                   uop_masked == (UOP_CMP_JNBE & UOP_MASK) ||
-                                   uop_masked == (UOP_CMP_JB_DEST & UOP_MASK) ||
-                                   uop_masked == (UOP_CMP_JNB_DEST & UOP_MASK) ||
-                                   uop_masked == (UOP_CMP_JZ_DEST & UOP_MASK) ||
-                                   uop_masked == (UOP_CMP_JNZ_DEST & UOP_MASK) ||
-                                   uop_masked == (UOP_CMP_JBE_DEST & UOP_MASK) ||
-                                   uop_masked == (UOP_CMP_JNBE_DEST & UOP_MASK));
             int is_signed_cmp = (uop_masked == (UOP_CMP_JL_DEST & UOP_MASK) ||
                                  uop_masked == (UOP_CMP_JNL_DEST & UOP_MASK) ||
                                  uop_masked == (UOP_CMP_JLE_DEST & UOP_MASK) ||
                                  uop_masked == (UOP_CMP_JNLE_DEST & UOP_MASK));
-            if (is_unsigned_cmp || is_signed_cmp) {
-                if (is_subreg_int(u->src_reg_a))
-                    src_a_reg = lower_read_subreg(ir, u->src_reg_a, is_signed_cmp, IREG_temp5, zext_width);
-                if (is_subreg_int(u->src_reg_b))
-                    src_b_reg = lower_read_subreg(ir, u->src_reg_b, is_signed_cmp, IREG_temp6, zext_width);
-            }
+            if (is_subreg_int(u->src_reg_a))
+                src_a_reg = lower_read_subreg(ir, u->src_reg_a, is_signed_cmp, IREG_temp5, zext_width);
+            if (is_subreg_int(u->src_reg_b))
+                src_b_reg = lower_read_subreg(ir, u->src_reg_b, is_signed_cmp, IREG_temp6, zext_width);
             uop_t *new_uop     = lower_copy_uop(ir, u, u->type);
             new_uop->src_reg_a = codegen_reg_read(src_a_reg);
             new_uop->src_reg_b = codegen_reg_read(src_b_reg);
@@ -927,17 +928,14 @@ codegen_ir_lower_subregs(ir_data_t *ir)
             int src_a_reg = u->src_reg_a.reg;
             int src_b_reg = u->src_reg_b.reg;
             int cond_base = u->imm_data & 0xf;
-            int is_unsigned_cmp = (cond_base == COND_B || cond_base == COND_NB ||
-                                   cond_base == COND_E || cond_base == COND_NE ||
-                                   cond_base == COND_BE || cond_base == COND_NBE);
             int is_signed_cmp = (cond_base == COND_L || cond_base == COND_NL ||
-                                 cond_base == COND_LE || cond_base == COND_NLE);
-            if (is_unsigned_cmp || is_signed_cmp) {
-                if (is_subreg_int(u->src_reg_a))
-                    src_a_reg = lower_read_subreg(ir, u->src_reg_a, is_signed_cmp, IREG_temp5, zext_width);
-                if (is_subreg_int(u->src_reg_b))
-                    src_b_reg = lower_read_subreg(ir, u->src_reg_b, is_signed_cmp, IREG_temp6, zext_width);
-            }
+                                 cond_base == COND_LE || cond_base == COND_NLE ||
+                                 cond_base == COND_O || cond_base == COND_NO ||
+                                 cond_base == COND_S || cond_base == COND_NS);
+            if (is_subreg_int(u->src_reg_a))
+                src_a_reg = lower_read_subreg(ir, u->src_reg_a, is_signed_cmp, IREG_temp5, zext_width);
+            if (is_subreg_int(u->src_reg_b))
+                src_b_reg = lower_read_subreg(ir, u->src_reg_b, is_signed_cmp, IREG_temp6, zext_width);
             int dreg      = IREG_GET_REG(u->dest_reg_a.reg);
             int d_is_sub  = is_subreg_int(u->dest_reg_a);
             int d_lsb     = d_is_sub ? subreg_lsb(u->dest_reg_a.reg) : 0;
@@ -976,7 +974,7 @@ codegen_ir_lower_subregs(ir_data_t *ir)
             src_b_norm = lower_read_subreg(ir, u->src_reg_b, 0, IREG_temp6, zext_width);
         }
         if (is_subreg_int(u->src_reg_c)) {
-            src_c_norm = lower_read_subreg(ir, u->src_reg_c, 0, IREG_temp3, zext_width);
+            src_c_norm = lower_read_subreg(ir, u->src_reg_c, 0, IREG_temp4, zext_width);
         }
 
         int dest_is_sub = is_subreg_int(u->dest_reg_a);
@@ -1139,7 +1137,6 @@ void
 codegen_ir_compile(ir_data_t *ir, codeblock_t *block)
 {
     codegen_stats.uops_initial += (uint64_t) ir->wr_pos;
-    block->unroll_count = (uint8_t) codegen_unroll_count;
     codegen_ir_lower_subregs(ir);
     codegen_stats.uops_post_lower += (uint64_t) ir->wr_pos;
 #ifndef RELEASE_BUILD
@@ -1149,11 +1146,67 @@ codegen_ir_compile(ir_data_t *ir, codeblock_t *block)
     int jump_target_at_end = -1;
     int c;
 
-    if (codegen_unroll_count) {
+    if (codegen_unroll_count > 1) {
+        int      iter_uops = ir->wr_pos - codegen_unroll_start;
+        uint16_t iter_ver[IREG_COUNT];
+        uint16_t iter_reads[IREG_COUNT];
+
+        memset(iter_ver, 0, sizeof(iter_ver));
+        memset(iter_reads, 0, sizeof(iter_reads));
+
+        if (codegen_unroll_start < 0 || iter_uops <= 0) {
+            codegen_unroll_count = 0;
+        } else {
+            int uop_budget = (UOP_NR_MAX - 16) - (ir->wr_pos + 3);
+            if (uop_budget <= 0) {
+                codegen_unroll_count = 0;
+            } else {
+                int extra_iters = uop_budget / (iter_uops + 3);
+                if (codegen_unroll_count - 1 > extra_iters)
+                    codegen_unroll_count = extra_iters + 1;
+            }
+
+            for (c = codegen_unroll_start; c < ir->wr_pos; c++) {
+                const uop_t *u = &ir->uops[c];
+                if (!ir_reg_is_invalid(u->dest_reg_a))
+                    iter_ver[IREG_GET_REG(u->dest_reg_a.reg)]++;
+                if (!ir_reg_is_invalid(u->src_reg_a))
+                    iter_reads[IREG_GET_REG(u->src_reg_a.reg)]++;
+                if (!ir_reg_is_invalid(u->src_reg_b))
+                    iter_reads[IREG_GET_REG(u->src_reg_b.reg)]++;
+                if (!ir_reg_is_invalid(u->src_reg_c))
+                    iter_reads[IREG_GET_REG(u->src_reg_c.reg)]++;
+            }
+
+            /* codegen_set_loop_start() also writes 1 version per loop-state reg each iteration. */
+            iter_ver[IREG_op32]++;
+            iter_ver[IREG_ea_seg]++;
+            iter_ver[IREG_ssegsx]++;
+
+            for (int r = 0; r < IREG_COUNT && codegen_unroll_count > 1; r++) {
+                if (iter_ver[r] > 0) {
+                    int ver_budget = (REG_VERSION_SLOTS - 16) - (int) reg_last_version[r];
+                    int max_extra  = (ver_budget > 0) ? (ver_budget / (int) iter_ver[r]) : 0;
+                    if (codegen_unroll_count - 1 > max_extra)
+                        codegen_unroll_count = max_extra + 1;
+                } else if (iter_reads[r] > 0) {
+                    int ref_budget = REG_REFCOUNT_MAX - (int) reg_version[reg_last_version[r]][r].refcount;
+                    int max_extra  = (ref_budget > 0) ? (ref_budget / (int) iter_reads[r]) : 0;
+                    if (codegen_unroll_count - 1 > max_extra)
+                        codegen_unroll_count = max_extra + 1;
+                }
+            }
+            if (codegen_unroll_count <= 1)
+                codegen_unroll_count = 0;
+        }
+    }
+
+    block->unroll_count = (uint8_t) codegen_unroll_count;
+
+    if (codegen_unroll_count > 1) {
         int unroll_end;
 
-        if (codegen_unroll_count > 1)
-            codegen_stats.unrolled_blocks++;
+        codegen_stats.unrolled_blocks++;
 
         codegen_set_loop_start(ir, codegen_unroll_first_instruction);
         unroll_end = ir->wr_pos;

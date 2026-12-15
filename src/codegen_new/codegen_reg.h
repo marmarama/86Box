@@ -366,7 +366,7 @@ typedef struct {
 
 #define REG_VERSION_MAX    250
 #define REG_REFCOUNT_MAX   250
-#define REG_VERSION_SLOTS  512 /* Covers REG_VERSION_MAX + single-instruction overshoot */
+#define REG_VERSION_SLOTS  1024 /* Covers REG_VERSION_MAX + subreg lowering + unroll headroom */
 #define REG_VERSION_STRIDE 128 /* Next power-of-two >= IREG_COUNT; avoids 16 KiB set-0 stride */
 
 #ifndef __cplusplus
@@ -463,8 +463,11 @@ codegen_reg_write(int reg, int uop_nr)
             reg_version[last_version][IREG_GET_REG(reg)].flags |= REG_FLAGS_REQUIRED;
         }
     }
-    ireg.reg     = reg;
-    ireg.version = last_version + 1;
+    ireg.reg = reg;
+    if (last_version + 1 >= REG_VERSION_SLOTS)
+        fatal("codegen_reg_write: version overflow (%d >= %d) for reg %d\n",
+              last_version + 1, REG_VERSION_SLOTS, IREG_GET_REG(reg));
+    ireg.version = (uint16_t) (last_version + 1);
 
     if (last_version && !reg_version[last_version][IREG_GET_REG(reg)].refcount && !(reg_version[last_version][IREG_GET_REG(reg)].flags & REG_FLAGS_REQUIRED))
         add_to_dead_list(&reg_version[last_version][IREG_GET_REG(reg)], IREG_GET_REG(reg), last_version);

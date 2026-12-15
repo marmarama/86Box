@@ -33,7 +33,7 @@ typedef struct host_reg_set_t {
     uint32_t       *last_used;
     host_reg_def_t *reg_list;
     uint32_t        clock;
-    uint16_t        locked;
+    uint32_t        locked;
     int             nr_regs;
 } host_reg_set_t;
 
@@ -600,7 +600,7 @@ alloc_reg(ir_reg_t ir_reg)
             if (reg_set->regs[c].version != ir_reg.version)
                 fatal("alloc_reg - host_regs[c].version != ir_reg.version  %i %p %p  %i %i\n", c, reg_set, &host_reg_set, reg_set->regs[c].reg, ir_reg.reg);
 #endif
-            reg_set->locked |= (1 << c);
+            reg_set->locked |= (1u << c);
             return;
         }
     }
@@ -619,7 +619,7 @@ alloc_dest_reg(ir_reg_t ir_reg, int dest_reference)
     for (int c = 0; c < nr_regs; c++) {
         if (IREG_GET_REG(reg_set->regs[c].reg) == IREG_GET_REG(ir_reg.reg)) {
             if (reg_set->regs[c].version == ir_reg.version) {
-                reg_set->locked |= (1 << c);
+                reg_set->locked |= (1u << c);
             } else {
                 /*The immediate prior version may have been
                   optimised out, so search backwards to find the
@@ -628,9 +628,12 @@ alloc_dest_reg(ir_reg_t ir_reg, int dest_reference)
                 while (prev_version >= 0) {
                     const reg_version_t *regv = &reg_version[prev_version][IREG_GET_REG(reg_set->regs[c].reg)];
 
-                    if (!(regv->flags & REG_FLAGS_DEAD) && regv->refcount == dest_reference) {
-                        reg_set->locked |= (1 << c);
-                        return;
+                    if (!(regv->flags & REG_FLAGS_DEAD)) {
+                        if (prev_version == reg_set->regs[c].version && regv->refcount == dest_reference) {
+                            reg_set->locked |= (1u << c);
+                            return;
+                        }
+                        break;
                     }
                     prev_version--;
                 }
@@ -681,7 +684,7 @@ codegen_reg_alloc_victim(host_reg_set_t *reg_set, codeblock_t *block, ir_reg_t i
         int      tier;
         uint32_t used;
 
-        if (reg_set->locked & (1 << i))
+        if (reg_set->locked & (1u << i))
             continue;
         if (ir_reg_is_invalid(reg_set->regs[i])) {
             best_c = i;
@@ -751,27 +754,29 @@ codegen_reg_alloc_read_reg(codeblock_t *block, ir_reg_t ir_reg, int *host_reg_id
     host_reg_set_t *reg_set = get_reg_set(ir_reg);
     int             c;
 
-    /*Search for required register*/
+    /*Search for required register: prefer an exact version match first*/
     for (c = 0; c < reg_set->nr_regs; c++) {
         if (!ir_reg_is_invalid(reg_set->regs[c]) && IREG_GET_REG(reg_set->regs[c].reg) == IREG_GET_REG(ir_reg.reg) && reg_set->regs[c].version == ir_reg.version) {
             break;
         }
-
-        if (!ir_reg_is_invalid(reg_set->regs[c]) && IREG_GET_REG(reg_set->regs[c].reg) == IREG_GET_REG(ir_reg.reg) && reg_set->regs[c].version <= ir_reg.version) {
-            reg_version[reg_set->regs[c].version][IREG_GET_REG(reg_set->regs[c].reg)].refcount++;
-            break;
-        }
-
+    }
+    if (c == reg_set->nr_regs) {
+        for (c = 0; c < reg_set->nr_regs; c++) {
+            if (!ir_reg_is_invalid(reg_set->regs[c]) && IREG_GET_REG(reg_set->regs[c].reg) == IREG_GET_REG(ir_reg.reg) && reg_set->regs[c].version <= ir_reg.version) {
+                reg_version[reg_set->regs[c].version][IREG_GET_REG(reg_set->regs[c].reg)].refcount++;
+                break;
+            }
 #ifndef RELEASE_BUILD
-        if (!ir_reg_is_invalid(reg_set->regs[c]) && IREG_GET_REG(reg_set->regs[c].reg) == IREG_GET_REG(ir_reg.reg) && reg_version[reg_set->regs[c].version][IREG_GET_REG(reg_set->regs[c].reg)].refcount)
-            fatal("codegen_reg_alloc_read_reg - version mismatch!\n");
+            if (!ir_reg_is_invalid(reg_set->regs[c]) && IREG_GET_REG(reg_set->regs[c].reg) == IREG_GET_REG(ir_reg.reg) && reg_version[reg_set->regs[c].version][IREG_GET_REG(reg_set->regs[c].reg)].refcount)
+                fatal("codegen_reg_alloc_read_reg - version mismatch!\n");
 #endif
+        }
     }
 
     if (c == reg_set->nr_regs) {
         c = codegen_reg_alloc_victim(reg_set, block, ir_reg, "codegen_reg_alloc_read_reg");
         codegen_reg_load(reg_set, block, c, ir_reg);
-        reg_set->locked |= (1 << c);
+        reg_set->locked |= (1u << c);
         reg_set->dirty[c] = 0;
     }
 
@@ -872,10 +877,8 @@ codegen_reg_rename(codeblock_t *block, ir_reg_t src, ir_reg_t dst)
         if (!ir_reg_is_invalid(reg_set->regs[c]) && IREG_GET_REG(reg_set->regs[c].reg) == IREG_GET_REG(src.reg) && reg_set->regs[c].version == src.version)
             break;
     }
-#ifndef RELEASE_BUILD
     if (c == reg_set->nr_regs)
         fatal("codegen_reg_rename: Can't find register to rename\n");
-#endif
     target = c;
     if (reg_set->dirty[target])
         codegen_reg_writeback(reg_set, block, target, 0);
