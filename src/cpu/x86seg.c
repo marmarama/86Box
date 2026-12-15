@@ -755,7 +755,7 @@ loadseg(uint16_t seg, x86seg *s)
                     codegen_flat_ss = 0;
 #endif
                 } else if (s == &cpu_state.seg_ds) {
-                    if ((s->base == 0) && (s->limit_low == 0) && (s->limit_high == 0xffffffff))
+                    if ((s->base == 0) && (s->limit_low == 0) && (s->limit_high == 0xffffffff) && ((s->access & 0x8a) == 0x82))
                         cpu_cur_status &= ~CPU_STATUS_NOTFLATDS;
                     else
                         cpu_cur_status |= CPU_STATUS_NOTFLATDS;

@@ -1756,7 +1756,7 @@ ropLAR_LSL_common(codeblock_t *block, ir_data_t *ir, uint32_t fetchdat, uint32_t
                           : (is_32 ? (void *) jit_lar32 : (void *) jit_lar16);
     uop_CALL_FUNC_RESULT(ir, IREG_temp0, helper);
 
-    uop_MOV_REG_PTR(ir, IREG_temp1, &cpu_state.abrt);
+    uop_MOVZX_REG_PTR_8(ir, IREG_temp1, &cpu_state.abrt);
     {
         int ok = uop_CMP_IMM_JZ_DEST(ir, IREG_temp1, 0);
         uop_JMP(ir, codegen_exit_rout);
