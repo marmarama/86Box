@@ -97,14 +97,14 @@ codegen_check_seg_read(UNUSED(codeblock_t *block), ir_data_t *ir, x86seg *seg)
     /*CS and SS must always be valid*/
     if (seg == &cpu_state.seg_cs || seg == &cpu_state.seg_ss)
         return;
-    if (seg->checked)
+    if (seg->checked & SEG_CHECKED_READ)
         return;
     if (seg == &cpu_state.seg_ds && codegen_flat_ds && !(cpu_cur_status & CPU_STATUS_NOTFLATDS))
         return;
 
     uop_CMP_IMM_JZ(ir, ireg_seg_base(seg), (uint32_t) -1, codegen_gpf_rout);
 
-    seg->checked = 1;
+    seg->checked |= SEG_CHECKED_READ;
 }
 void
 codegen_check_seg_write(UNUSED(codeblock_t *block), ir_data_t *ir, x86seg *seg)
@@ -112,17 +112,35 @@ codegen_check_seg_write(UNUSED(codeblock_t *block), ir_data_t *ir, x86seg *seg)
     /*Segments always valid in real/V86 mode*/
     if (!(cr0 & 1) || (cpu_state.eflags & VM_FLAG))
         return;
-    /*CS and SS must always be valid*/
-    if (seg == &cpu_state.seg_cs || seg == &cpu_state.seg_ss)
+    /*SS must always be a valid writable stack segment*/
+    if (seg == &cpu_state.seg_ss)
         return;
-    if (seg->checked)
+    /*Writes via CS always #GP(0) in protected mode*/
+    if (seg == &cpu_state.seg_cs) {
+        uop_MOV_IMM(ir, IREG_oldpc, cpu_state.oldpc);
+        uop_JMP(ir, codegen_gpf_rout);
+        CPU_BLOCK_END();
+        return;
+    }
+    if (seg->checked & SEG_CHECKED_WRITE)
         return;
     if (seg == &cpu_state.seg_ds && codegen_flat_ds && !(cpu_cur_status & CPU_STATUS_NOTFLATDS))
         return;
 
-    uop_CMP_IMM_JZ(ir, ireg_seg_base(seg), (uint32_t) -1, codegen_gpf_rout);
+    if (!(seg->checked & SEG_CHECKED_READ))
+        uop_CMP_IMM_JZ(ir, ireg_seg_base(seg), (uint32_t) -1, codegen_gpf_rout);
 
-    seg->checked = 1;
+    /* Require present (0x80), non-code (0x08 == 0), writable (0x02) data segment */
+    uop_MOVZX_REG_PTR_8(ir, IREG_temp4, &seg->access);
+    uop_AND_IMM(ir, IREG_temp4, IREG_temp4, 0x8a);
+    {
+        int ok = uop_CMP_IMM_JZ_DEST(ir, IREG_temp4, 0x82);
+        uop_JMP(ir, codegen_gpf_rout);
+        uop_NOP_BARRIER(ir);
+        uop_set_jump_dest(ir, ok);
+    }
+
+    seg->checked |= (SEG_CHECKED_READ | SEG_CHECKED_WRITE);
 }
 
 static x86seg *
@@ -763,7 +781,7 @@ generate_call:
 
             if (prev_ss_loaded && !codegen_ss_loaded)
                 CPU_BLOCK_END();
-            else if (block->ins >= MAX_INSTRUCTION_COUNT && !codegen_ss_loaded)
+            else if (block->ins >= MAX_INSTRUCTION_COUNT)
                 CPU_BLOCK_END();
 
             return;
@@ -856,7 +874,7 @@ codegen_skip:
 
     if (prev_ss_loaded && !codegen_ss_loaded)
         CPU_BLOCK_END();
-    else if (block->ins >= MAX_INSTRUCTION_COUNT && !codegen_ss_loaded)
+    else if (block->ins >= MAX_INSTRUCTION_COUNT)
         CPU_BLOCK_END();
     if ((op_table == x86_dynarec_opcodes_0f &&
          (opcode == 0x22 || opcode == 0x06 || opcode == 0x05 || opcode == 0x07 ||

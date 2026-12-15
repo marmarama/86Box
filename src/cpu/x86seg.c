@@ -370,7 +370,7 @@ do_seg_load(x86seg *s, uint16_t *segdat)
     }
 
     if (s == &cpu_state.seg_ds) {
-        if ((s->base == 0) && (s->limit_low == 0) && (s->limit_high == 0xffffffff))
+        if ((s->base == 0) && (s->limit_low == 0) && (s->limit_high == 0xffffffff) && ((s->access & 0x8a) == 0x82))
             cpu_cur_status &= ~CPU_STATUS_NOTFLATDS;
         else
             cpu_cur_status |= CPU_STATUS_NOTFLATDS;
@@ -668,7 +668,7 @@ loadseg_slow(uint16_t seg, x86seg *s)
     }
 
     if (s == &cpu_state.seg_ds) {
-        if (s->base == 0 && s->limit_low == 0 && s->limit_high == 0xffffffff)
+        if (s->base == 0 && s->limit_low == 0 && s->limit_high == 0xffffffff && ((s->access & 0x8a) == 0x82))
             cpu_cur_status &= ~CPU_STATUS_NOTFLATDS;
         else
             cpu_cur_status |= CPU_STATUS_NOTFLATDS;
@@ -3131,7 +3131,7 @@ cyrix_load_seg_descriptor(uint32_t addr, x86seg *seg)
         seg->seg     = selector;
         seg->checked = 0;
         if (seg == &cpu_state.seg_ds) {
-            if (seg->base == 0 && seg->limit_low == 0 && seg->limit_high == 0xffffffff)
+            if (seg->base == 0 && seg->limit_low == 0 && seg->limit_high == 0xffffffff && ((seg->access & 0x8a) == 0x82))
                 cpu_cur_status &= ~CPU_STATUS_NOTFLATDS;
             else
                 cpu_cur_status |= CPU_STATUS_NOTFLATDS;

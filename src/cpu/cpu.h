@@ -679,7 +679,8 @@ extern uint64_t star;
 static __inline void
 cpu_update_flat_seg_status(void)
 {
-    if (cpu_state.seg_ds.base == 0 && cpu_state.seg_ds.limit_low == 0 && cpu_state.seg_ds.limit_high == 0xffffffff)
+    if (cpu_state.seg_ds.base == 0 && cpu_state.seg_ds.limit_low == 0 && cpu_state.seg_ds.limit_high == 0xffffffff &&
+        ((cpu_state.seg_ds.access & 0x8a) == 0x82))
         cpu_cur_status &= ~CPU_STATUS_NOTFLATDS;
     else
         cpu_cur_status |= CPU_STATUS_NOTFLATDS;

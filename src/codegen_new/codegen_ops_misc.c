@@ -739,7 +739,8 @@ ropCWDE(UNUSED(codeblock_t *block), ir_data_t *ir, UNUSED(uint8_t opcode), UNUSE
         if (seg == &cpu_state.seg_ss) {                                                        \
             codegen_flat_ss = 0;                                                               \
             CPU_BLOCK_END();                                                                   \
-        }                                                                   \
+        }                                                                                      \
+        (seg)->checked = 0;                                                                      \
                                                                                                \
         return op_pc + 1;                                                                      \
     }                                                                                          \
@@ -772,7 +773,8 @@ ropCWDE(UNUSED(codeblock_t *block), ir_data_t *ir, UNUSED(uint8_t opcode), UNUSE
         if (seg == &cpu_state.seg_ss) {                                                        \
             codegen_flat_ss = 0;                                                               \
             CPU_BLOCK_END();                                                                   \
-        }                                                                   \
+        }                                                                                      \
+        (seg)->checked = 0;                                                                   \
                                                                                                \
         return op_pc + 1;                                                                      \
     }

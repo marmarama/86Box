@@ -498,7 +498,10 @@ ropMOV_seg_w(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), uint32_t
     if (rseg == &cpu_state.seg_ss) {
         codegen_flat_ss   = 0;
         codegen_ss_loaded = 1;
+        if (msw & 1)
+            CPU_BLOCK_END();
     }
+    rseg->checked = 0;
 
     return op_pc + 1;
 }
@@ -734,7 +737,7 @@ ropXCHG_32(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), uint32_t f
 }
 
 uint32_t
-ropXLAT(UNUSED(codeblock_t *block), ir_data_t *ir, UNUSED(uint8_t opcode), UNUSED(uint32_t fetchdat), uint32_t op_32, uint32_t op_pc)
+ropXLAT(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), UNUSED(uint32_t fetchdat), uint32_t op_32, uint32_t op_pc)
 {
     uop_MOV_IMM(ir, IREG_oldpc, cpu_state.oldpc);
 
@@ -743,6 +746,7 @@ ropXLAT(UNUSED(codeblock_t *block), ir_data_t *ir, UNUSED(uint8_t opcode), UNUSE
     if (!(op_32 & 0x200))
         uop_AND_IMM(ir, IREG_eaaddr, IREG_eaaddr, 0xffff);
 
+    codegen_check_seg_read(block, ir, op_ea_seg);
     uop_MEM_LOAD_REG(ir, IREG_AL, ireg_seg_base(op_ea_seg), IREG_eaaddr);
 
     return op_pc;

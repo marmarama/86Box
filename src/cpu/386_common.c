@@ -687,7 +687,7 @@ smm_seg_load(x86seg *s)
         set_use32(s->ar_high & 0x40);
 
     if (s == &cpu_state.seg_ds) {
-        if (s->base == 0 && s->limit_low == 0 && s->limit_high == 0xffffffff)
+        if (s->base == 0 && s->limit_low == 0 && s->limit_high == 0xffffffff && ((s->access & 0x8a) == 0x82))
             cpu_cur_status &= ~CPU_STATUS_NOTFLATDS;
         else
             cpu_cur_status |= CPU_STATUS_NOTFLATDS;

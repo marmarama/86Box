@@ -250,7 +250,10 @@ ropPOP_L(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), uint32_t fet
         if (&rseg == &cpu_state.seg_ss) {                                                         \
             codegen_flat_ss   = 0;                                                                \
             codegen_ss_loaded = 1;                                                                \
-        }                                                                \
+            if (msw & 1)                                                                          \
+                CPU_BLOCK_END();                                                                  \
+        }                                                                                         \
+        rseg.checked = 0;                                                                         \
                                                                                                   \
         return op_pc;                                                                             \
     }                                                                                             \
@@ -278,7 +281,10 @@ ropPOP_L(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), uint32_t fet
         if (&rseg == &cpu_state.seg_ss) {                                                         \
             codegen_flat_ss   = 0;                                                                \
             codegen_ss_loaded = 1;                                                                \
-        }                                                                \
+            if (msw & 1)                                                                          \
+                CPU_BLOCK_END();                                                                  \
+        }                                                                                         \
+        rseg.checked = 0;                                                                \
                                                                                                   \
         return op_pc;                                                                             \
     }

@@ -420,6 +420,8 @@ extern void codegen_note_code_write(struct page_t *page);
 extern void codegen_flush_code_writes(void);
 struct ir_data_t;
 x86seg     *codegen_generate_ea(struct ir_data_t *ir, x86seg *op_ea_seg, uint32_t fetchdat, int op_ssegs, uint32_t *op_pc, uint32_t op_32, int stack_offset);
+#define SEG_CHECKED_READ  1
+#define SEG_CHECKED_WRITE 2
 extern void codegen_check_seg_read(codeblock_t *block, struct ir_data_t *ir, x86seg *seg);
 extern void codegen_check_seg_write(codeblock_t *block, struct ir_data_t *ir, x86seg *seg);
 extern void codegen_check_regs(void);

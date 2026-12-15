@@ -183,15 +183,13 @@ CHECK_SEG_LIMITS(UNUSED(codeblock_t *block), ir_data_t *ir, x86seg *seg, int add
     if (!(cr0 & 1) || (cpu_state.eflags & VM_FLAG))
         return;
 
-    if (seg->limit_low == 0 && seg->limit_high == 0xffffffff)
-        return;
-
     if ((seg == &cpu_state.seg_ds && codegen_flat_ds && !(cpu_cur_status & CPU_STATUS_NOTFLATDS)) || (seg == &cpu_state.seg_ss && codegen_flat_ss && !(cpu_cur_status & CPU_STATUS_NOTFLATSS)))
         return;
 
     uop_CMP_JB(ir, addr_reg, ireg_seg_limit_low(seg), codegen_gpf_rout);
     if (end_offset) {
         uop_ADD_IMM(ir, IREG_temp3, addr_reg, end_offset);
+        uop_CMP_JB(ir, IREG_temp3, addr_reg, codegen_gpf_rout);
         uop_CMP_JNBE(ir, IREG_temp3, ireg_seg_limit_high(seg), codegen_gpf_rout);
     } else
         uop_CMP_JNBE(ir, addr_reg, ireg_seg_limit_high(seg), codegen_gpf_rout);
