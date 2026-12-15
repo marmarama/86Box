@@ -320,9 +320,14 @@ codegen_AND(codeblock_t *block, uop_t *uop)
     if (REG_IS_Q(dest_size) && REG_IS_Q(src_size_a) && REG_IS_Q(src_size_b) && uop->dest_reg_a_real == uop->src_reg_a_real) {
         host_x86_PAND_XREG_XREG(block, dest_reg, src_reg_b);
     } else if (REG_IS_L(dest_size) && REG_IS_L(src_size_a) && REG_IS_L(src_size_b)) {
-        if (dest_reg != src_reg_a)
+        if (dest_reg == src_reg_a) {
+            host_x86_AND32_REG_REG(block, dest_reg, src_reg_b);
+        } else if (dest_reg == src_reg_b) {
+            host_x86_AND32_REG_REG(block, dest_reg, src_reg_a);
+        } else {
             host_x86_MOV32_REG_REG(block, dest_reg, src_reg_a);
-        host_x86_AND32_REG_REG(block, dest_reg, src_reg_b);
+            host_x86_AND32_REG_REG(block, dest_reg, src_reg_b);
+        }
     }
 #    ifdef RECOMPILER_DEBUG
     else
@@ -2123,9 +2128,14 @@ codegen_OR(codeblock_t *block, uop_t *uop)
     if (REG_IS_Q(dest_size) && REG_IS_Q(src_size_a) && REG_IS_Q(src_size_b) && uop->dest_reg_a_real == uop->src_reg_a_real) {
         host_x86_POR_XREG_XREG(block, dest_reg, src_reg_b);
     } else if (REG_IS_L(dest_size) && REG_IS_L(src_size_a) && REG_IS_L(src_size_b)) {
-        if (dest_reg != src_reg_a)
+        if (dest_reg == src_reg_a) {
+            host_x86_OR32_REG_REG(block, dest_reg, src_reg_b);
+        } else if (dest_reg == src_reg_b) {
+            host_x86_OR32_REG_REG(block, dest_reg, src_reg_a);
+        } else {
             host_x86_MOV32_REG_REG(block, dest_reg, src_reg_a);
-        host_x86_OR32_REG_REG(block, dest_reg, src_reg_b);
+            host_x86_OR32_REG_REG(block, dest_reg, src_reg_b);
+        }
     }
 #    ifdef RECOMPILER_DEBUG
     else
@@ -3433,9 +3443,16 @@ codegen_SUB(codeblock_t *block, uop_t *uop)
     int src_size_b = IREG_GET_SIZE(uop->src_reg_b_real);
 
     if (REG_IS_L(dest_size) && REG_IS_L(src_size_a) && REG_IS_L(src_size_b)) {
-        if (dest_reg != src_reg_a)
+        if (dest_reg == src_reg_a) {
+            host_x86_SUB32_REG_REG(block, dest_reg, src_reg_b);
+        } else if (dest_reg == src_reg_b) {
+            host_x86_MOV32_REG_REG(block, REG_ECX, src_reg_a);
+            host_x86_SUB32_REG_REG(block, REG_ECX, src_reg_b);
+            host_x86_MOV32_REG_REG(block, dest_reg, REG_ECX);
+        } else {
             host_x86_MOV32_REG_REG(block, dest_reg, src_reg_a);
-        host_x86_SUB32_REG_REG(block, dest_reg, src_reg_b);
+            host_x86_SUB32_REG_REG(block, dest_reg, src_reg_b);
+        }
     }
 #    ifdef RECOMPILER_DEBUG
     else
@@ -3511,9 +3528,14 @@ codegen_XOR(codeblock_t *block, uop_t *uop)
     if (REG_IS_Q(dest_size) && REG_IS_Q(src_size_a) && REG_IS_Q(src_size_b) && uop->dest_reg_a_real == uop->src_reg_a_real) {
         host_x86_PXOR_XREG_XREG(block, dest_reg, src_reg_b);
     } else if (REG_IS_L(dest_size) && REG_IS_L(src_size_a) && REG_IS_L(src_size_b)) {
-        if (dest_reg != src_reg_a)
+        if (dest_reg == src_reg_a) {
+            host_x86_XOR32_REG_REG(block, dest_reg, src_reg_b);
+        } else if (dest_reg == src_reg_b) {
+            host_x86_XOR32_REG_REG(block, dest_reg, src_reg_a);
+        } else {
             host_x86_MOV32_REG_REG(block, dest_reg, src_reg_a);
-        host_x86_XOR32_REG_REG(block, dest_reg, src_reg_b);
+            host_x86_XOR32_REG_REG(block, dest_reg, src_reg_b);
+        }
     }
 #    ifdef RECOMPILER_DEBUG
     else
@@ -3594,16 +3616,39 @@ codegen_CMOV(codeblock_t *block, uop_t *uop)
         fatal("CMOV %02x %02x\n", uop->dest_reg_a_real, uop->src_reg_c_real);
 #    endif
     if (REG_IS_L(dest_size)) {
-        if (dest_reg != src_old)
+        if (src_old == src_new) {
+            if (dest_reg != src_old)
+                host_x86_MOV32_REG_REG(block, dest_reg, src_old);
+        } else if (dest_reg == src_old) {
+            host_x86_TEST32_REG(block, cond_reg, cond_reg);
+            host_x86_CMOVcc32_REG_REG(block, COND_NE, dest_reg, src_new);
+        } else if (dest_reg == src_new) {
+            host_x86_TEST32_REG(block, cond_reg, cond_reg);
+            host_x86_CMOVcc32_REG_REG(block, COND_E, dest_reg, src_old);
+        } else {
+            host_x86_TEST32_REG(block, cond_reg, cond_reg);
             host_x86_MOV32_REG_REG(block, dest_reg, src_old);
-
-        host_x86_TEST32_REG(block, cond_reg, cond_reg);
-        host_x86_CMOVcc32_REG_REG(block, COND_NE, dest_reg, src_new);
+            host_x86_CMOVcc32_REG_REG(block, COND_NE, dest_reg, src_new);
+        }
     } else if (REG_IS_D(dest_size) || REG_IS_Q(dest_size)) {
-        if (dest_reg != src_old)
+        if (src_old == src_new) {
+            if (dest_reg != src_old)
+                host_x86_MOVQ_XREG_XREG(block, dest_reg, src_old);
+        } else if (dest_reg == src_old) {
+            codegen_alloc_bytes(block, 16);
+            host_x86_TEST32_REG(block, cond_reg, cond_reg);
+            uint8_t *skip = host_x86_JZ_short(block);
+            host_x86_MOVQ_XREG_XREG(block, dest_reg, src_new);
+            *skip = (uint8_t) ((uintptr_t) &block_write_data[block_pos] - (uintptr_t) (skip + 1));
+        } else if (dest_reg == src_new) {
+            codegen_alloc_bytes(block, 16);
+            host_x86_TEST32_REG(block, cond_reg, cond_reg);
+            uint8_t *skip = host_x86_JNZ_short(block);
             host_x86_MOVQ_XREG_XREG(block, dest_reg, src_old);
-
-        if (dest_reg != src_new) {
+            *skip = (uint8_t) ((uintptr_t) &block_write_data[block_pos] - (uintptr_t) (skip + 1));
+        } else {
+            host_x86_MOVQ_XREG_XREG(block, dest_reg, src_old);
+            codegen_alloc_bytes(block, 16);
             host_x86_TEST32_REG(block, cond_reg, cond_reg);
             uint8_t *skip = host_x86_JZ_short(block);
             host_x86_MOVQ_XREG_XREG(block, dest_reg, src_new);
