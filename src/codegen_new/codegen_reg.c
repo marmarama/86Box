@@ -934,6 +934,30 @@ codegen_reg_flush(UNUSED(ir_data_t *ir), codeblock_t *block)
     codegen_reg_flush_set(&host_fp_reg_set, block);
 }
 
+int
+codegen_reg_flush_clobbers_rflags(const codeblock_t *block)
+{
+    if (block->flags & CODEBLOCK_STATIC_TOP)
+        return 0;
+
+    for (int c = 0; c < host_reg_set.nr_regs; c++) {
+        if (!ir_reg_is_invalid(host_reg_set.regs[c]) && host_reg_set.dirty[c]) {
+            int ir_reg = IREG_GET_REG(host_reg_set.regs[c].reg);
+            if (ireg_data[ir_reg].native_size == REG_FPU_ST_BYTE)
+                return 1;
+        }
+    }
+    for (int c = 0; c < host_fp_reg_set.nr_regs; c++) {
+        if (!ir_reg_is_invalid(host_fp_reg_set.regs[c]) && host_fp_reg_set.dirty[c]) {
+            int ir_reg = IREG_GET_REG(host_fp_reg_set.regs[c].reg);
+            if (ireg_data[ir_reg].native_size == REG_FPU_ST_QWORD ||
+                ireg_data[ir_reg].native_size == REG_FPU_ST_DOUBLE)
+                return 1;
+        }
+    }
+    return 0;
+}
+
 void
 codegen_reg_flush_flags(codeblock_t *block)
 {

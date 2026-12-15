@@ -105,6 +105,13 @@ reg_is_dword_trackable(ir_reg_t r)
 }
 
 static inline int
+affine_dest_is_disposable(int dreg, uint16_t version)
+{
+    return ireg_is_volatile(dreg) ||
+           (dreg == IREG_eaaddr && !(reg_version[version][dreg].flags & REG_FLAGS_REQUIRED));
+}
+
+static inline int
 affine_base_live(ir_reg_t b, const uint16_t *cur_version)
 {
     if (b.reg == IREG_INVALID)
@@ -848,7 +855,8 @@ update_dest:
                 affine_valid[dreg]  = 0;
             } else {
                 const_valid[dreg] = 0;
-                if (reg_is_dword_trackable(uop->dest_reg_a) && reg_is_dword_trackable(uop->src_reg_a)) {
+                if (affine_dest_is_disposable(dreg, uop->dest_reg_a.version) &&
+                    reg_is_dword_trackable(uop->dest_reg_a) && reg_is_dword_trackable(uop->src_reg_a)) {
                     int sreg = IREG_GET_REG(uop->src_reg_a.reg);
                     if (uop_masked == (UOP_MOV & UOP_MASK)) {
                         if (affine_valid[sreg] && affine_ver[sreg] == uop->src_reg_a.version &&
@@ -1709,27 +1717,25 @@ codegen_ir_compile(ir_data_t *ir, codeblock_t *block)
         } else {
 #if defined __amd64__ || defined _M_X64
             int rflags_elided = 0;
-            if (codegen_rflags_can_elide_branch(uop)) {
+            if (codegen_rflags_can_elide_branch(uop) &&
+                (!(uop->type & UOP_TYPE_ORDER_BARRIER) || !codegen_reg_flush_clobbers_rflags(block))) {
                 if (uop->src_reg_a.reg != IREG_INVALID)
                     reg_version[uop->src_reg_a.version][IREG_GET_REG(uop->src_reg_a.reg)].refcount--;
                 if (uop->src_reg_b.reg != IREG_INVALID)
                     reg_version[uop->src_reg_b.version][IREG_GET_REG(uop->src_reg_b.reg)].refcount--;
                 if (uop->type & UOP_TYPE_ORDER_BARRIER)
                     codegen_reg_flush(ir, block);
-                if (codegen_rflags_can_elide_branch(uop)) {
-                    if (dump_on)
-                        dump_host_body_starts[c] = codegen_dump_get_pos(block_pos);
-                    codegen_rflags_emit_elided_branch(block, uop);
-                    if (dump_on)
-                        dump_host_ends[c] = codegen_dump_get_pos(block_pos);
-                    codegen_rflags_invalidate();
-                    rflags_elided = 1;
-                } else {
-                    if (uop->src_reg_a.reg != IREG_INVALID)
-                        reg_version[uop->src_reg_a.version][IREG_GET_REG(uop->src_reg_a.reg)].refcount++;
-                    if (uop->src_reg_b.reg != IREG_INVALID)
-                        reg_version[uop->src_reg_b.version][IREG_GET_REG(uop->src_reg_b.reg)].refcount++;
-                }
+#ifndef RELEASE_BUILD
+                if (!codegen_rflags_can_elide_branch(uop))
+                    fatal("codegen_ir_compile: rflags unexpectedly invalidated during elided branch flush\n");
+#endif
+                if (dump_on)
+                    dump_host_body_starts[c] = codegen_dump_get_pos(block_pos);
+                codegen_rflags_emit_elided_branch(block, uop);
+                if (dump_on)
+                    dump_host_ends[c] = codegen_dump_get_pos(block_pos);
+                codegen_rflags_invalidate();
+                rflags_elided = 1;
             }
             if (!rflags_elided) {
 #endif

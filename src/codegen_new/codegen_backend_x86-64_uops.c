@@ -315,7 +315,9 @@ codegen_ADD_IMM(codeblock_t *block, uop_t *uop)
     int src_size  = IREG_GET_SIZE(uop->src_reg_a_real);
 
     if (REG_IS_L(dest_size) && REG_IS_L(src_size)) {
-        if (dest_reg != src_reg) {
+        if (dest_reg != src_reg ||
+            IREG_GET_REG(uop->dest_reg_a.reg) == IREG_cycles ||
+            IREG_GET_REG(uop->dest_reg_a.reg) == IREG_verify_insns) {
             host_x86_LEA_REG_IMM(block, dest_reg, src_reg, uop->imm_data);
         } else {
             host_x86_ADD32_REG_IMM(block, dest_reg, uop->imm_data);
