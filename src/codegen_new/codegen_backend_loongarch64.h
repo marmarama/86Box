@@ -22,14 +22,15 @@ extern int codegen_block_limit;
 #define CODEGEN_BACKEND_HAS_MOV_IMM
 
 /* Host frame used by the block prologue/epilogue.
-   16 bytes at the bottom hold $ra and REG_CPUSTATE, SP+16..SP+56 is left
+   16 bytes at the bottom hold $ra and REG_CPUSTATE, SP+16..SP+64 is left
    free for the generic IREG_temp/TOP-diff slots, the allocatable integer
-   registers follow at SP+56..SP+128 and the FP set at SP+128..SP+192. */
-#define LOONG64_PROLOGUE_FRAME   0xc0
-#define LOONG64_STACKOFF_RA      0
+   registers follow at SP+64..SP+136 and the FP set at SP+136..SP+200.
+   0xd0 (208 bytes) keeps SP 16-byte aligned. */
+#define LOONG64_PROLOGUE_FRAME    0xd0
+#define LOONG64_STACKOFF_RA       0
 #define LOONG64_STACKOFF_CPUSTATE 8
-#define LOONG64_STACKOFF_INT(reg) (56 + ((reg) - REG_S0) * 8)
-#define LOONG64_STACKOFF_FP(freg) (128 + ((freg) - REG_F24) * 8)
+#define LOONG64_STACKOFF_INT(reg) (64 + ((reg) - REG_S0) * 8)
+#define LOONG64_STACKOFF_FP(freg) (136 + ((freg) - REG_F24) * 8)
 
 /*Branch/jump.*/
 

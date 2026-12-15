@@ -412,7 +412,16 @@ codegen_set_rounding_mode(int mode)
     cpu_state.new_fp_control = mode;
 }
 
-/*Save set: $ra, REG_CPUSTATE ($r22), $s0-$s8 and $fs0-$fs7. SP+16..56 is
+_Static_assert(LOONG64_STACKOFF_INT(REG_S0) >= IREG_STACK_TEMP_END,
+               "LoongArch64 saved integer regs overlap stack temp slots");
+_Static_assert(LOONG64_STACKOFF_FP(REG_F24) >= LOONG64_STACKOFF_INT(REG_S8) + 8,
+               "LoongArch64 saved FP regs overlap saved integer regs");
+_Static_assert(LOONG64_STACKOFF_FP(REG_F31) + 8 <= LOONG64_PROLOGUE_FRAME,
+               "LoongArch64 prologue frame too small for saved FP regs");
+_Static_assert((LOONG64_PROLOGUE_FRAME & 15) == 0,
+               "LoongArch64 prologue frame must be 16-byte aligned");
+
+/*Save set: $ra, REG_CPUSTATE ($r22), $s0-$s8 and $fs0-$fs7. SP+16..64 is
   left free for the generic IREG_temp / TOP-diff stack slots; see
   LOONG64_PROLOGUE_FRAME in the backend header.*/
 void

@@ -358,6 +358,8 @@ codegen_backend_prologue(codeblock_t *block)
     host_arm64_STP_PREIDX_X(block, REG_X25, REG_X26, REG_XSP, -16);
     host_arm64_STP_PREIDX_X(block, REG_X23, REG_X24, REG_XSP, -16);
     host_arm64_STP_PREIDX_X(block, REG_X21, REG_X22, REG_XSP, -16);
+    /* STP X19, X20, [SP, #-64]! leaves [SP+16..63] free for IREG_temp* / TOP-diff. */
+    _Static_assert(64 >= IREG_STACK_TEMP_END, "ARM64 prologue temp space too small for stack temp slots");
     host_arm64_STP_PREIDX_X(block, REG_X19, REG_X20, REG_XSP, -64);
 
     host_arm64_MOVX_IMM(block, REG_CPUSTATE, (uint64_t) &cpu_state);

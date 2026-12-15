@@ -192,16 +192,16 @@ struct
  /*Temporary registers are stored on the stack, and are not guaranteed to
   be preserved across uOPs. They will not be written back if they will
   not be read again.*/
-    [IREG_temp0] = { REG_DWORD,         (void *) 16,                        REG_INTEGER, REG_VOLATILE },
-    [IREG_temp1] = { REG_DWORD,         (void *) 20,                        REG_INTEGER, REG_VOLATILE },
-    [IREG_temp2] = { REG_DWORD,         (void *) 24,                        REG_INTEGER, REG_VOLATILE },
-    [IREG_temp3] = { REG_DWORD,         (void *) 28,                        REG_INTEGER, REG_VOLATILE },
-    [IREG_temp4] = { REG_DWORD,         (void *) 32,                        REG_INTEGER, REG_VOLATILE },
-    [IREG_temp5] = { REG_DWORD,         (void *) 36,                        REG_INTEGER, REG_VOLATILE },
-    [IREG_temp6] = { REG_DWORD,         (void *) 40,                        REG_INTEGER, REG_VOLATILE },
+    [IREG_temp0] = { REG_DWORD,         (void *) (uintptr_t) IREG_temp0_stack_offset,  REG_INTEGER, REG_VOLATILE },
+    [IREG_temp1] = { REG_DWORD,         (void *) (uintptr_t) IREG_temp1_stack_offset,  REG_INTEGER, REG_VOLATILE },
+    [IREG_temp2] = { REG_DWORD,         (void *) (uintptr_t) IREG_temp2_stack_offset,  REG_INTEGER, REG_VOLATILE },
+    [IREG_temp3] = { REG_DWORD,         (void *) (uintptr_t) IREG_temp3_stack_offset,  REG_INTEGER, REG_VOLATILE },
+    [IREG_temp4] = { REG_DWORD,         (void *) (uintptr_t) IREG_temp4_stack_offset,  REG_INTEGER, REG_VOLATILE },
+    [IREG_temp5] = { REG_DWORD,         (void *) (uintptr_t) IREG_temp5_stack_offset,  REG_INTEGER, REG_VOLATILE },
+    [IREG_temp6] = { REG_DWORD,         (void *) (uintptr_t) IREG_temp6_stack_offset,  REG_INTEGER, REG_VOLATILE },
 
-    [IREG_temp0d] = { REG_DOUBLE,        (void *) 48,                        REG_FP,      REG_VOLATILE },
-    [IREG_temp1d] = { REG_DOUBLE,        (void *) 56,                        REG_FP,      REG_VOLATILE },
+    [IREG_temp0d] = { REG_DOUBLE,        (void *) (uintptr_t) IREG_temp0d_stack_offset, REG_FP,      REG_VOLATILE },
+    [IREG_temp1d] = { REG_DOUBLE,        (void *) (uintptr_t) IREG_temp1d_stack_offset, REG_FP,      REG_VOLATILE },
 };
 
 void

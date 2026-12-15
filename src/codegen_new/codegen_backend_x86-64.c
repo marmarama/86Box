@@ -77,6 +77,9 @@ host_reg_def_t codegen_host_reg_list[CODEGEN_HOST_REGS] = {
 #define CODEGEN_WIN64_FRAME 0xf8
 #define CODEGEN_XMM6_SAVE   0x58
 
+_Static_assert(CODEGEN_XMM6_SAVE >= IREG_STACK_TEMP_END, "Win64 XMM6 save overlaps stack temp slots");
+_Static_assert(0x68 >= IREG_STACK_TEMP_END, "SysV frame too small for stack temp slots");
+
 host_reg_def_t codegen_host_fp_reg_list[CODEGEN_HOST_FP_REGS] = {
     /* XMM1-XMM15 (XMM1-XMM5 on Win64; XMM1-XMM15 on SysV) are explicitly
        saved/restored by slow-path memory helpers around C calls, and Win64

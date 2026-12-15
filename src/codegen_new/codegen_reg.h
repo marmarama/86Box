@@ -242,7 +242,30 @@ enum {
 
 #define IREG_MM(reg)               ((reg) + IREG_MM0)
 
-#define IREG_TOP_diff_stack_offset 32
+#define IREG_temp0_stack_offset    16
+#define IREG_temp1_stack_offset    20
+#define IREG_temp2_stack_offset    24
+#define IREG_temp3_stack_offset    28
+#define IREG_temp4_stack_offset    32
+#define IREG_temp5_stack_offset    36
+#define IREG_temp6_stack_offset    40
+#define IREG_TOP_diff_stack_offset 44
+#define IREG_temp0d_stack_offset   48
+#define IREG_temp1d_stack_offset   56
+#define IREG_STACK_TEMP_END        64
+
+#ifndef __cplusplus
+_Static_assert(IREG_TOP_diff_stack_offset >= IREG_temp6_stack_offset + 4,
+               "IREG_TOP_diff_stack_offset overlaps integer temp slots");
+_Static_assert(IREG_TOP_diff_stack_offset + 4 <= IREG_temp0d_stack_offset,
+               "IREG_TOP_diff_stack_offset overlaps FP temp slots");
+_Static_assert((IREG_TOP_diff_stack_offset & 3) == 0,
+               "IREG_TOP_diff_stack_offset must be 4-byte aligned");
+_Static_assert((IREG_temp0d_stack_offset & 7) == 0 && (IREG_temp1d_stack_offset & 7) == 0,
+               "FP temp slots must be 8-byte aligned");
+_Static_assert(IREG_temp1d_stack_offset + 8 <= IREG_STACK_TEMP_END,
+               "IREG_STACK_TEMP_END must cover all stack temp slots");
+#endif
 
 static inline int
 ireg_seg_base(x86seg *seg)
