@@ -925,7 +925,7 @@ ropC0(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), uint32_t fetchd
         if (imm)
             return shift_common_8(ir, fetchdat, op_pc, target_seg, imm) + 1;
     }
-    return op_pc + 1;
+    return op_pc + 2;
 }
 uint32_t
 ropC1_w(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), uint32_t fetchdat, uint32_t op_32, uint32_t op_pc)
@@ -964,7 +964,7 @@ ropC1_w(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), uint32_t fetc
         if (imm)
             return shift_common_16(ir, fetchdat, op_pc, target_seg, imm) + 1;
     }
-    return op_pc + 1;
+    return op_pc + 2;
 }
 uint32_t
 ropC1_l(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), uint32_t fetchdat, uint32_t op_32, uint32_t op_pc)
@@ -1002,7 +1002,7 @@ ropC1_l(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), uint32_t fetc
         if (imm)
             return shift_common_32(ir, fetchdat, op_pc, target_seg, imm) + 1;
     }
-    return op_pc + 1;
+    return op_pc + 2;
 }
 
 uint32_t

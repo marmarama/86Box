@@ -569,9 +569,9 @@ host_x86_PSRAD_XREG_IMM(codeblock_t *block, int dst_reg, int shift)
     emit_sse_shift_imm(block, 0x72, 0x20, dst_reg, shift); /*PSRAD dst_reg, imm*/
 }
 void
-host_x86_PSRAQ_XREG_IMM(codeblock_t *block, int dst_reg, int shift)
+host_x86_PSRAQ_XREG_IMM(UNUSED(codeblock_t *block), UNUSED(int dst_reg), UNUSED(int shift))
 {
-    emit_sse_shift_imm(block, 0x73, 0x20, dst_reg, shift); /*PSRAQ dst_reg, imm*/
+    fatal("host_x86_PSRAQ_XREG_IMM: PSRAQ does not exist in MMX/SSE2\n");
 }
 void
 host_x86_PSRLW_XREG_IMM(codeblock_t *block, int dst_reg, int shift)

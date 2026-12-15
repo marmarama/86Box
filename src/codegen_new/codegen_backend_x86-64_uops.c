@@ -2791,18 +2791,9 @@ codegen_PSRAD_IMM(codeblock_t *block, uop_t *uop)
     return 0;
 }
 static int
-codegen_PSRAQ_IMM(codeblock_t *block, uop_t *uop)
+codegen_PSRAQ_IMM(UNUSED(codeblock_t *block), UNUSED(uop_t *uop))
 {
-    int dest_reg  = HOST_REG_GET(uop->dest_reg_a_real);
-    int dest_size = IREG_GET_SIZE(uop->dest_reg_a_real);
-
-    if (REG_IS_Q(dest_size) && uop->dest_reg_a_real == uop->src_reg_a_real) {
-        host_x86_PSRAQ_XREG_IMM(block, dest_reg, uop->imm_data);
-    }
-#    ifdef RECOMPILER_DEBUG
-    else
-        fatal("PSRAQ_IMM %02x %02x\n", uop->dest_reg_a_real, uop->src_reg_a_real);
-#    endif
+    fatal("codegen_PSRAQ_IMM: PSRAQ does not exist in MMX/SSE2\n");
     return 0;
 }
 static int
