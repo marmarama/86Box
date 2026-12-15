@@ -1256,4 +1256,13 @@ void codegen_direct_write_16_imm(codeblock_t *block, void *p, uint16_t imm_data)
 void codegen_direct_write_32_imm(codeblock_t *block, void *p, uint32_t imm_data);
 void codegen_direct_write_32_imm_stack(codeblock_t *block, int stack_offset, uint32_t imm_data);
 
+#if defined __amd64__ || defined _M_X64
+void codegen_rflags_reset(void);
+void codegen_rflags_invalidate(void);
+void codegen_rflags_note_mov(ir_reg_t dst, ir_reg_t src);
+void codegen_rflags_note_mov_imm(ir_reg_t dst, uint32_t imm);
+int  codegen_rflags_can_elide_branch(const uop_t *uop);
+void codegen_rflags_emit_elided_branch(codeblock_t *block, uop_t *uop);
+#endif
+
 #endif

@@ -195,14 +195,105 @@ liveness_mark_src_reg(ir_reg_t reg, int *flags_ir_live, int *oldpc_live, int *pc
         *pc_live = 1;
 }
 
-void
-codegen_ir_optimize_liveness(ir_data_t *ir)
+static int
+is_full_flags_kill_op(uint32_t fop)
 {
-    int flags_barrier_live = FLAGS_ALL_LIVE;
+    return fop == FLAGS_ADD8 || fop == FLAGS_ADD16 || fop == FLAGS_ADD32 ||
+           fop == FLAGS_SUB8 || fop == FLAGS_SUB16 || fop == FLAGS_SUB32 ||
+           fop == FLAGS_ZN8 || fop == FLAGS_ZN16 || fop == FLAGS_ZN32;
+}
+
+static int
+reg_reads_flags(ir_reg_t r)
+{
+    if (r.reg == IREG_INVALID)
+        return 0;
+    int idx = IREG_GET_REG(r.reg);
+    return idx == IREG_flags_op || idx == IREG_flags_res ||
+           idx == IREG_flags_op1 || idx == IREG_flags_op2 ||
+           idx == IREG_flagsx || idx == IREG_flags;
+}
+
+static void
+codegen_ir_compute_entry_flags_kill(const ir_data_t *ir, codeblock_t *block)
+{
+    block->entry_flags_kill     = 0;
+    block->entry_flags_kill_len = 0;
+
+    if (block->ins == 0)
+        return;
+
+    for (int i = 0; i < ir->wr_pos; i++) {
+        const uop_t *u = &ir->uops[i];
+        uint32_t     m = u->type & UOP_MASK;
+
+        if (m == UOP_INVALID)
+            continue;
+
+        if (m == (UOP_LOOP_LABEL & UOP_MASK) || m == (UOP_LOOP_JMP & UOP_MASK) ||
+            (u->type & (UOP_TYPE_BARRIER | UOP_TYPE_ORDER_BARRIER | UOP_TYPE_JUMP | UOP_TYPE_JUMP_DEST)))
+            break;
+
+        if (reg_reads_flags(u->src_reg_a) || reg_reads_flags(u->src_reg_b) || reg_reads_flags(u->src_reg_c))
+            break;
+
+        if (u->dest_reg_a.reg != IREG_INVALID && IREG_GET_REG(u->dest_reg_a.reg) == IREG_flags_op) {
+            if (m == (UOP_MOV_IMM & UOP_MASK) && is_full_flags_kill_op(u->imm_data) &&
+                u->guest_insn_idx < block->ins && codegen_instructions[u->guest_insn_idx].len > 0) {
+                uint32_t end_off = (codegen_instructions[u->guest_insn_idx].pc - codegen_instructions[0].pc) +
+                                   codegen_instructions[u->guest_insn_idx].len;
+                if (end_off > 0 && end_off <= 64) {
+                    block->entry_flags_kill     = 1;
+                    block->entry_flags_kill_len = (uint8_t) end_off;
+                }
+            }
+            break;
+        }
+    }
+}
+
+static int
+codegen_exit_target_kills_flags(codeblock_t *block, uint32_t target_pc, int apply_mark)
+{
+    if (codegen_verify_active || target_pc == BLOCK_PC_INVALID)
+        return 0;
+
+    uint32_t target_lin = block->_cs + target_pc;
+
+    if (target_lin == block->pc)
+        return block->entry_flags_kill != 0;
+
+    if ((block->flags & CODEBLOCK_BYTE_MASK) || ((target_lin ^ block->pc) & ~0xfffu) != 0)
+        return 0;
+
+    uint32_t     target_phys = (block->phys & ~0xfffu) | (target_lin & 0xfffu);
+    codeblock_t *dst         = codeblock_tree_find(target_phys, block->_cs);
+
+    if (!dst || !dst->valid || dst->pc != target_lin ||
+        ((dst->status ^ block->status) & CPU_STATUS_FLAGS) ||
+        (dst->flags & (CODEBLOCK_IN_DIRTY_LIST | CODEBLOCK_BYTE_MASK)) ||
+        !(dst->flags & CODEBLOCK_WAS_RECOMPILED) ||
+        !dst->entry_flags_kill || !dst->entry_flags_kill_len ||
+        ((target_lin & 0xfffu) + dst->entry_flags_kill_len > 0x1000u) ||
+        (pages[block->phys >> 12].dirty_mask & dst->page_mask) != 0)
+        return 0;
+
+    if (apply_mark) {
+        codegen_mark_code_present(block, target_lin, dst->entry_flags_kill_len);
+        pages[block->phys >> 12].code_present_mask |= block->page_mask;
+    }
+
+    return 1;
+}
+
+void
+codegen_ir_optimize_liveness(ir_data_t *ir, int tail_flags_dead)
+{
+    int flags_barrier_live = tail_flags_dead ? 0 : FLAGS_ALL_LIVE;
     int flags_ir_live      = 0;
     int pc_live            = 1;
     int oldpc_live         = 0;
-    int cf_live            = 1;
+    int cf_live            = tail_flags_dead ? 0 : 1;
 
     for (int c = ir->wr_pos - 1; c >= 0; c--) {
         uop_t *uop = &ir->uops[c];
@@ -224,11 +315,19 @@ codegen_ir_optimize_liveness(ir_data_t *ir)
            At these points, architectural flags and PC states must be live unless the
            barrier is a fast-path memory access whose cold stub materializes oldpc/pc on
            x86-64 (lazy flags and cf_live still stay live across faulting memory
-           accesses so exception handlers rebuild accurate EFLAGS) or a non-faulting
-           control barrier. */
+           accesses so exception handlers rebuild accurate EFLAGS), a non-faulting
+           control barrier, or a block exit whose successors all overwrite all flags. */
         if (uop->type & (UOP_TYPE_BARRIER | UOP_TYPE_ORDER_BARRIER | UOP_TYPE_JUMP_DEST | UOP_TYPE_JUMP)) {
-            flags_barrier_live = FLAGS_ALL_LIVE;
-            cf_live            = 1;
+            uint32_t m                 = uop->type & UOP_MASK;
+            int      is_dead_tail_exit = tail_flags_dead &&
+                                         (m == (UOP_EXIT_BLOCK & UOP_MASK) ||
+                                          ((uop->type & UOP_TYPE_JUMP) &&
+                                           uop->jump_dest_uop >= 0 && uop->jump_dest_uop < ir->wr_pos &&
+                                           (ir->uops[uop->jump_dest_uop].type & UOP_MASK) == (UOP_EXIT_BLOCK & UOP_MASK)));
+            if (!is_dead_tail_exit) {
+                flags_barrier_live = FLAGS_ALL_LIVE;
+                cf_live            = 1;
+            }
 #if defined __amd64__ || defined _M_X64
             if (!uop_is_mem_access(uop->type) || (uop->type & UOP_TYPE_JUMP_DEST))
                 pc_live = 1;
@@ -261,6 +360,8 @@ codegen_ir_optimize_liveness(ir_data_t *ir)
                     invalidate_dead_uop(uop);
                     continue;
                 }
+                if (!(flags_barrier_live & FLAG_LIVE_OP))
+                    reg_version[version][dreg].flags &= ~REG_FLAGS_REQUIRED;
                 flags_ir_live      &= ~FLAG_LIVE_OP;
                 flags_barrier_live &= ~FLAG_LIVE_OP;
                 if ((uop->type & UOP_MASK) == (UOP_MOV_IMM & UOP_MASK)) {
@@ -273,6 +374,8 @@ codegen_ir_optimize_liveness(ir_data_t *ir)
                     invalidate_dead_uop(uop);
                     continue;
                 }
+                if (!(flags_barrier_live & FLAG_LIVE_RES))
+                    reg_version[version][dreg].flags &= ~REG_FLAGS_REQUIRED;
                 flags_ir_live      &= ~FLAG_LIVE_RES;
                 flags_barrier_live &= ~FLAG_LIVE_RES;
             } else if (dreg == IREG_flags_op1) {
@@ -280,6 +383,8 @@ codegen_ir_optimize_liveness(ir_data_t *ir)
                     invalidate_dead_uop(uop);
                     continue;
                 }
+                if (!(flags_barrier_live & FLAG_LIVE_OP1))
+                    reg_version[version][dreg].flags &= ~REG_FLAGS_REQUIRED;
                 flags_ir_live      &= ~FLAG_LIVE_OP1;
                 flags_barrier_live &= ~FLAG_LIVE_OP1;
             } else if (dreg == IREG_flags_op2) {
@@ -287,6 +392,8 @@ codegen_ir_optimize_liveness(ir_data_t *ir)
                     invalidate_dead_uop(uop);
                     continue;
                 }
+                if (!(flags_barrier_live & FLAG_LIVE_OP2))
+                    reg_version[version][dreg].flags &= ~REG_FLAGS_REQUIRED;
                 flags_ir_live      &= ~FLAG_LIVE_OP2;
                 flags_barrier_live &= ~FLAG_LIVE_OP2;
             } else if (dreg == IREG_oldpc) {
@@ -1488,7 +1595,19 @@ codegen_ir_compile(ir_data_t *ir, codeblock_t *block)
 #ifndef RELEASE_BUILD
     codegen_ir_verify_canonical(ir);
 #endif
-    codegen_ir_optimize_liveness(ir);
+    codegen_ir_compute_entry_flags_kill(ir, block);
+    int tail_flags_dead = 0;
+    if (block->exit_type == BLOCK_EXIT_DIRECT_1) {
+        tail_flags_dead = codegen_exit_target_kills_flags(block, block->links[0].target_pc, 1);
+    } else if (block->exit_type == BLOCK_EXIT_COND_2) {
+        if (codegen_exit_target_kills_flags(block, block->links[0].target_pc, 0) &&
+            codegen_exit_target_kills_flags(block, block->links[1].target_pc, 0)) {
+            codegen_exit_target_kills_flags(block, block->links[0].target_pc, 1);
+            codegen_exit_target_kills_flags(block, block->links[1].target_pc, 1);
+            tail_flags_dead = 1;
+        }
+    }
+    codegen_ir_optimize_liveness(ir, tail_flags_dead);
     for (c = 0; c < ir->wr_pos; c++) {
         if ((ir->uops[c].type & UOP_MASK) != UOP_INVALID)
             codegen_stats.uops_post_peephole++;
@@ -1500,6 +1619,9 @@ codegen_ir_compile(ir_data_t *ir, codeblock_t *block)
     block_write_data      = block->data;
     block_pos             = 0;
     codegen_backend_prologue(block);
+#if defined __amd64__ || defined _M_X64
+    codegen_rflags_reset();
+#endif
     uint16_t prologue_end_off = codegen_dump_get_pos(block_pos);
 
     for (c = 0; c < ir->wr_pos; c++) {
@@ -1514,14 +1636,21 @@ codegen_ir_compile(ir_data_t *ir, codeblock_t *block)
 
         //                pclog("uOP %i : %08x\n", c, uop->type);
 
-        if (uop->type & UOP_TYPE_BARRIER)
+        if (uop->type & UOP_TYPE_BARRIER) {
             codegen_reg_flush_invalidate(ir, block);
+#if defined __amd64__ || defined _M_X64
+            codegen_rflags_reset();
+#endif
+        }
 
         if ((uop->type & UOP_MASK) == (UOP_LOOP_LABEL & UOP_MASK))
             uop->jump_dest = &block_write_data[block_pos];
 
         if (uop->type & UOP_TYPE_JUMP_DEST) {
             codegen_reg_flush_invalidate(ir, block);
+#if defined __amd64__ || defined _M_X64
+            codegen_rflags_reset();
+#endif
             uop_t *uop_dest = uop;
 
             while (uop_dest->jump_list_next != -1) {
@@ -1544,6 +1673,9 @@ codegen_ir_compile(ir_data_t *ir, codeblock_t *block)
             if (dump_on)
                 dump_host_body_starts[c] = codegen_dump_get_pos(block_pos);
             codegen_reg_write_imm(block, uop->dest_reg_a, uop->imm_data);
+#    if defined __amd64__ || defined _M_X64
+            codegen_rflags_note_mov_imm(uop->dest_reg_a, uop->imm_data);
+#    endif
             codegen_stats.uops_mov_imm_direct++;
             if (dump_on)
                 dump_host_ends[c] = codegen_dump_get_pos(block_pos);
@@ -1562,6 +1694,10 @@ codegen_ir_compile(ir_data_t *ir, codeblock_t *block)
             codegen_reg_alloc_register(invalid_ir_reg, uop->src_reg_a, invalid_ir_reg, invalid_ir_reg);
             uop->src_reg_a_real = codegen_reg_alloc_read_reg(block, uop->src_reg_a, NULL);
             codegen_reg_rename(block, uop->src_reg_a, uop->dest_reg_a);
+#if defined __amd64__ || defined _M_X64
+            if (reg_is_integer(uop->dest_reg_a) && reg_is_integer(uop->src_reg_a))
+                codegen_rflags_note_mov(uop->dest_reg_a, uop->src_reg_a);
+#endif
             codegen_stats.uops_mov_renamed++;
             if (uop->type & UOP_TYPE_ORDER_BARRIER)
                 codegen_reg_flush(ir, block);
@@ -1571,6 +1707,32 @@ codegen_ir_compile(ir_data_t *ir, codeblock_t *block)
                 dump_host_ends[c]        = cur_pos;
             }
         } else {
+#if defined __amd64__ || defined _M_X64
+            int rflags_elided = 0;
+            if (codegen_rflags_can_elide_branch(uop)) {
+                if (uop->src_reg_a.reg != IREG_INVALID)
+                    reg_version[uop->src_reg_a.version][IREG_GET_REG(uop->src_reg_a.reg)].refcount--;
+                if (uop->src_reg_b.reg != IREG_INVALID)
+                    reg_version[uop->src_reg_b.version][IREG_GET_REG(uop->src_reg_b.reg)].refcount--;
+                if (uop->type & UOP_TYPE_ORDER_BARRIER)
+                    codegen_reg_flush(ir, block);
+                if (codegen_rflags_can_elide_branch(uop)) {
+                    if (dump_on)
+                        dump_host_body_starts[c] = codegen_dump_get_pos(block_pos);
+                    codegen_rflags_emit_elided_branch(block, uop);
+                    if (dump_on)
+                        dump_host_ends[c] = codegen_dump_get_pos(block_pos);
+                    codegen_rflags_invalidate();
+                    rflags_elided = 1;
+                } else {
+                    if (uop->src_reg_a.reg != IREG_INVALID)
+                        reg_version[uop->src_reg_a.version][IREG_GET_REG(uop->src_reg_a.reg)].refcount++;
+                    if (uop->src_reg_b.reg != IREG_INVALID)
+                        reg_version[uop->src_reg_b.version][IREG_GET_REG(uop->src_reg_b.reg)].refcount++;
+                }
+            }
+            if (!rflags_elided) {
+#endif
             if (uop->type & UOP_TYPE_PARAMS_REGS) {
                 codegen_reg_alloc_register(uop->dest_reg_a, uop->src_reg_a, uop->src_reg_b, uop->src_reg_c);
                 if (uop->src_reg_a.reg != IREG_INVALID) {
@@ -1614,6 +1776,23 @@ codegen_ir_compile(ir_data_t *ir, codeblock_t *block)
             uop_handlers[uop->type & UOP_MASK](block, uop);
             if (dump_on)
                 dump_host_ends[c] = codegen_dump_get_pos(block_pos);
+#if defined __amd64__ || defined _M_X64
+            uint32_t emitted_m = uop->type & UOP_MASK;
+            if (emitted_m != (UOP_SUB & UOP_MASK) && emitted_m != (UOP_SUB_IMM & UOP_MASK) &&
+                emitted_m != (UOP_ADD & UOP_MASK) && emitted_m != (UOP_ADD_IMM & UOP_MASK) &&
+                emitted_m != (UOP_AND & UOP_MASK) && emitted_m != (UOP_AND_IMM & UOP_MASK) &&
+                emitted_m != (UOP_OR & UOP_MASK) && emitted_m != (UOP_OR_IMM & UOP_MASK) &&
+                emitted_m != (UOP_XOR & UOP_MASK) && emitted_m != (UOP_XOR_IMM & UOP_MASK) &&
+                emitted_m != (UOP_MOV & UOP_MASK) && emitted_m != (UOP_MOV_IMM & UOP_MASK) &&
+                emitted_m != (UOP_MOV_PTR & UOP_MASK) && emitted_m != (UOP_MOV_REG_PTR & UOP_MASK) &&
+                emitted_m != (UOP_MOVZX_REG_PTR_8 & UOP_MASK) && emitted_m != (UOP_MOVZX_REG_PTR_16 & UOP_MASK) &&
+                emitted_m != (UOP_LEA_SIB & UOP_MASK) &&
+                emitted_m != (UOP_STORE_P_IMM & UOP_MASK) && emitted_m != (UOP_STORE_P_IMM_8 & UOP_MASK) &&
+                emitted_m != (UOP_STORE_P_IMM_16 & UOP_MASK)) {
+                codegen_rflags_invalidate();
+            }
+            }
+#endif
         }
 
         if (uop->type & UOP_TYPE_JUMP) {

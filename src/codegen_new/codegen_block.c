@@ -1228,6 +1228,8 @@ codegen_block_start_recompile(codeblock_t *block)
 
     block->TOP = cpu_state.TOP & 7;
     block->flags |= CODEBLOCK_WAS_RECOMPILED;
+    block->entry_flags_kill     = 0;
+    block->entry_flags_kill_len = 0;
 
     codegen_flat_ds = (block->status & CPU_STATUS_PMODE) && !(block->status & (CPU_STATUS_V86 | CPU_STATUS_NOTFLATDS));
     codegen_flat_ss = (block->status & CPU_STATUS_PMODE) && !(block->status & (CPU_STATUS_V86 | CPU_STATUS_NOTFLATSS));

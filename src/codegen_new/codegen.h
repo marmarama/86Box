@@ -166,6 +166,8 @@ codeblock_t {
     uint32_t call_ret_epoch;
     uint32_t call_ret_cs;
     uint32_t gen_seq;
+    uint8_t  entry_flags_kill;     /* Non-zero if block unconditionally overwrites all arith flags before reading flags or faulting */
+    uint8_t  entry_flags_kill_len; /* Guest bytes from block start covered by the flag-killing prefix */
 } codeblock_t;
 
 extern codeblock_t *codeblock;
