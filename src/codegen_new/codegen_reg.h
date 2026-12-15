@@ -242,19 +242,29 @@ enum {
 
 #define IREG_MM(reg)               ((reg) + IREG_MM0)
 
-#define IREG_temp0_stack_offset    16
-#define IREG_temp1_stack_offset    20
-#define IREG_temp2_stack_offset    24
-#define IREG_temp3_stack_offset    28
-#define IREG_temp4_stack_offset    32
-#define IREG_temp5_stack_offset    36
-#define IREG_temp6_stack_offset    40
-#define IREG_TOP_diff_stack_offset 44
-#define IREG_temp0d_stack_offset   48
-#define IREG_temp1d_stack_offset   56
-#define IREG_STACK_TEMP_END        64
+#ifdef _WIN64
+#    define IREG_STACK_TEMP_BASE 32 /* Reserve [RSP+0..31] for Win64 ABI shadow space */
+#else
+#    define IREG_STACK_TEMP_BASE 16
+#endif
+
+#define IREG_temp0_stack_offset    (IREG_STACK_TEMP_BASE + 0)
+#define IREG_temp1_stack_offset    (IREG_STACK_TEMP_BASE + 4)
+#define IREG_temp2_stack_offset    (IREG_STACK_TEMP_BASE + 8)
+#define IREG_temp3_stack_offset    (IREG_STACK_TEMP_BASE + 12)
+#define IREG_temp4_stack_offset    (IREG_STACK_TEMP_BASE + 16)
+#define IREG_temp5_stack_offset    (IREG_STACK_TEMP_BASE + 20)
+#define IREG_temp6_stack_offset    (IREG_STACK_TEMP_BASE + 24)
+#define IREG_TOP_diff_stack_offset (IREG_STACK_TEMP_BASE + 28)
+#define IREG_temp0d_stack_offset   (IREG_STACK_TEMP_BASE + 32)
+#define IREG_temp1d_stack_offset   (IREG_STACK_TEMP_BASE + 40)
+#define IREG_STACK_TEMP_END        (IREG_STACK_TEMP_BASE + 48)
 
 #ifndef __cplusplus
+#    ifdef _WIN64
+_Static_assert(IREG_STACK_TEMP_BASE >= 32,
+               "Win64 shadow space [RSP+0..31] must stay free");
+#    endif
 _Static_assert(IREG_TOP_diff_stack_offset >= IREG_temp6_stack_offset + 4,
                "IREG_TOP_diff_stack_offset overlaps integer temp slots");
 _Static_assert(IREG_TOP_diff_stack_offset + 4 <= IREG_temp0d_stack_offset,

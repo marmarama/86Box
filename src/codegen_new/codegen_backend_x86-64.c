@@ -597,7 +597,9 @@ codegen_backend_init(void)
     host_x86_XOR32_REG_REG(block, REG_EDI, REG_EDI);
     host_x86_XOR32_REG_REG(block, REG_ESI, REG_ESI);
 #    endif
+    host_x86_MOV32_BASE_OFFSET_REG(block, REG_RBP, cycles_disp, REG_R14);
     host_x86_CALL(block, (void *) x86gpf);
+    host_x86_MOV32_REG_BASE_OFFSET(block, REG_R14, REG_RBP, cycles_disp);
     codegen_exit_rout = &block_write_data[block_pos];
     patch_disp32((uint32_t *) (de_to_exit + 1), codegen_exit_rout);
     host_x86_MOV32_BASE_OFFSET_REG(block, REG_RBP, cycles_disp, REG_R14);

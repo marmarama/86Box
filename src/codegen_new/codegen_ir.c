@@ -866,6 +866,7 @@ codegen_ir_lower_subregs(ir_data_t *ir)
                 src_a_reg = lower_read_subreg(ir, u->src_reg_a, 0, IREG_temp5, zext_width);
             uop_t *new_uop     = lower_copy_uop(ir, u, u->type);
             new_uop->src_reg_a = codegen_reg_read(src_a_reg);
+            memset(zext_width, 0, sizeof(zext_width));
             continue;
         }
         if (uop_masked == (UOP_TEST_JNS_DEST & UOP_MASK) || uop_masked == (UOP_TEST_JS_DEST & UOP_MASK)) {

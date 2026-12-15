@@ -54,9 +54,9 @@ call(codeblock_t *block, uintptr_t func)
         codegen_addlong(block, (uint32_t) diff);
     } else {
         codegen_alloc_bytes(block, 13);
-        codegen_addbyte2(block, 0x49, 0xb9); /*MOV R9, func*/
+        codegen_addbyte2(block, 0x49, 0xbb); /*MOV R11, func*/
         codegen_addquad(block, func);
-        codegen_addbyte3(block, 0x41, 0xff, 0xd1); /*CALL R9*/
+        codegen_addbyte3(block, 0x41, 0xff, 0xd3); /*CALL R11*/
     }
 }
 
@@ -73,9 +73,9 @@ jmp(codeblock_t *block, uintptr_t func)
         codegen_addlong(block, (uint32_t) diff);
     } else {
         codegen_alloc_bytes(block, 13);
-        codegen_addbyte2(block, 0x49, 0xb9); /*MOV R9, func*/
+        codegen_addbyte2(block, 0x49, 0xbb); /*MOV R11, func*/
         codegen_addquad(block, func);
-        codegen_addbyte3(block, 0x41, 0xff, 0xe1); /*JMP R9*/
+        codegen_addbyte3(block, 0x41, 0xff, 0xe3); /*JMP R11*/
     }
 }
 
