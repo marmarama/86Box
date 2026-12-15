@@ -191,35 +191,29 @@ codegen_ir_optimize_liveness(ir_data_t *ir)
 
         /* Invalidate liveness optimizations across barriers, branches, and loop boundaries.
            At these points, architectural flags and PC states must be live unless the
-           barrier is a fast-path memory access that materializes oldpc in its cold stub
-           (lazy flags remain deferred until a non-memory barrier or consumer) or a
-           non-faulting control barrier. */
+           barrier is a fast-path memory access whose cold stub materializes oldpc/pc on
+           x86-64 (lazy flags and cf_live still stay live across faulting memory
+           accesses so exception handlers rebuild accurate EFLAGS) or a non-faulting
+           control barrier. */
         if (uop->type & (UOP_TYPE_BARRIER | UOP_TYPE_ORDER_BARRIER | UOP_TYPE_JUMP_DEST | UOP_TYPE_JUMP)) {
+            flags_barrier_live = FLAGS_ALL_LIVE;
+            cf_live            = 1;
 #if defined __amd64__ || defined _M_X64
-            if (!uop_is_mem_access(uop->type) || (uop->type & UOP_TYPE_JUMP_DEST)) {
-                flags_barrier_live = FLAGS_ALL_LIVE;
-                cf_live            = 1;
-                pc_live            = 1;
-            }
+            if (!uop_is_mem_access(uop->type) || (uop->type & UOP_TYPE_JUMP_DEST))
+                pc_live = 1;
             if ((uop->type & (UOP_TYPE_BARRIER | UOP_TYPE_ORDER_BARRIER)) &&
                 !uop_is_mem_access(uop->type) &&
                 !uop_is_non_faulting_barrier(uop->type))
                 oldpc_live = 1;
 #else
-            flags_barrier_live = FLAGS_ALL_LIVE;
-            cf_live            = 1;
-            pc_live            = 1;
+            pc_live = 1;
             if ((uop->type & (UOP_TYPE_BARRIER | UOP_TYPE_ORDER_BARRIER)) &&
                 !uop_is_non_faulting_barrier(uop->type))
                 oldpc_live = 1;
 #endif
-            continue;
-        }
-        if ((uop->type & UOP_MASK) == (UOP_LOOP_LABEL & UOP_MASK) ||
-            (uop->type & UOP_MASK) == (UOP_LOOP_JMP & UOP_MASK)) {
-            flags_barrier_live = FLAGS_ALL_LIVE;
-            pc_live            = 1;
-            cf_live            = 1;
+            liveness_mark_src_reg(uop->src_reg_a, &flags_ir_live, &oldpc_live, &pc_live, &cf_live);
+            liveness_mark_src_reg(uop->src_reg_b, &flags_ir_live, &oldpc_live, &pc_live, &cf_live);
+            liveness_mark_src_reg(uop->src_reg_c, &flags_ir_live, &oldpc_live, &pc_live, &cf_live);
             continue;
         }
 
